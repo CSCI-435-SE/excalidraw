@@ -323,6 +323,7 @@
     "positionOf": "{{position}} of {{count}}",
     "moveToPosition": "Move to position",
     "move": "Move",
+    "duplicate": "Duplicate page",
     "removeFromFolder": "Remove from folder",
     "save": "Save",
     "charCount": "{{count}}/{{max}}",

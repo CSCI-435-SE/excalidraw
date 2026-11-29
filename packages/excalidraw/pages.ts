@@ -84,6 +84,25 @@ export const getNextDefaultPageName = (
   return `${baseName} ${index}`;
 };
 
+export const getDuplicatePageName = (
+  pages: readonly Pick<DrawingPage, "name">[],
+  baseName: string,
+): string => {
+  const taken = new Set(pages.map((page) => normalizePageName(page.name)));
+  let index = 1;
+  while (true) {
+    const suffix = ` (${index})`;
+    const name = `${baseName.slice(
+      0,
+      PAGE_NAME_MAX_LENGTH - suffix.length,
+    )}${suffix}`;
+    if (!taken.has(normalizePageName(name))) {
+      return name;
+    }
+    index++;
+  }
+};
+
 export const validatePageInfo = (
   info: { name: string; description: string },
   pages: readonly Pick<DrawingPage, "id" | "name">[],
@@ -435,6 +454,33 @@ const insertAt = <T>(list: readonly T[], index: number, item: T): T[] => [
   item,
   ...list.slice(index),
 ];
+
+/** Inserts a new page immediately after the given page, preserving its folder. */
+export const insertPageAfter = (
+  tree: PageTree,
+  pageId: string,
+  newPageId: string,
+): PageTree => {
+  const folder = getPageFolder(tree, pageId);
+  if (folder) {
+    return tree.map((node) =>
+      node === folder
+        ? {
+            ...folder,
+            pageIds: insertAt(
+              folder.pageIds,
+              folder.pageIds.indexOf(pageId) + 1,
+              newPageId,
+            ),
+          }
+        : node,
+    );
+  }
+  const index = tree.findIndex(
+    (node) => node.type === "page" && node.pageId === pageId,
+  );
+  return insertAt(tree, index + 1, { type: "page", pageId: newPageId });
+};
 
 /**
  * Parses a 1-based target position. Zero is allowed (it means "first");
