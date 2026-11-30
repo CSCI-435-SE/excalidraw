@@ -57,6 +57,7 @@ export const PageInfoDialog = ({
   isMoveDisabled,
   isInFolder,
   onRemoveFromFolder,
+  onDuplicate,
   isSharedInfoReadOnly = false,
 }: {
   page: DrawingPage;
@@ -70,6 +71,7 @@ export const PageInfoDialog = ({
   isMoveDisabled: boolean;
   isInFolder: boolean;
   onRemoveFromFolder: () => void;
+  onDuplicate: () => void;
   /**
    * view mode (#167): the name and description are shared, so they can't be
    * edited; the personal settings still can
@@ -204,6 +206,14 @@ export const PageInfoDialog = ({
           {t("pageInfoDialog.removeFromFolder")}
         </button>
       )}
+      <button
+        type="button"
+        className="PageInfoDialog__move-button PageInfoDialog__duplicate"
+        onClick={onDuplicate}
+        disabled={isMoveDisabled}
+      >
+        {t("pageInfoDialog.duplicate")}
+      </button>
       <div className="PageInfoDialog__actions">
         <DialogActionButton label={t("buttons.close")} onClick={onClose} />
         <DialogActionButton

@@ -1045,6 +1045,7 @@ export type AppClassProperties = {
   closeTextHyperlinkDialog: App["closeTextHyperlinkDialog"];
   getPageForInfo: App["getPageForInfo"];
   updatePageInfo: App["updatePageInfo"];
+  duplicatePage: App["duplicatePage"];
   getPagePosition: App["getPagePosition"];
   isPageInFolder: App["isPageInFolder"];
   removePageFromFolder: App["removePageFromFolder"];

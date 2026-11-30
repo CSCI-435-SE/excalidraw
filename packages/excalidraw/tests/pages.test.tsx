@@ -33,6 +33,7 @@ import {
   PAGE_NAME_MAX_LENGTH,
   createPage,
   deletePages,
+  getDuplicatePageName,
   getNextDefaultPageName,
   hasDefaultPageName,
   renumberDefaultPageNames,
@@ -72,6 +73,21 @@ describe("pages", () => {
     // the confirm dialog atom lives in a store shared by all editors,
     // so a dialog left open by one test would leak into the next one
     editorJotaiStore.set(activeConfirmDialogAtom, null);
+  });
+
+  it("generates a unique duplicate name within the limit", () => {
+    expect(
+      getDuplicatePageName(
+        [{ name: "Notes (1)" }, { name: "Notes (3)" }],
+        "Notes",
+      ),
+    ).toBe("Notes (2)");
+    expect(
+      getDuplicatePageName(
+        [{ name: `${"x".repeat(46)} (1)` }],
+        "x".repeat(PAGE_NAME_MAX_LENGTH),
+      ),
+    ).toBe(`${"x".repeat(46)} (2)`);
   });
 
   it("creates pages and restores their elements, settings, and viewport", async () => {
@@ -1563,6 +1579,53 @@ describe("page reordering and folders (#162)", () => {
       names.forEach((name) =>
         fireEvent.contextMenu(tab(name), { shiftKey: true }),
       );
+
+    it("duplicates a page immediately after it in the same folder", async () => {
+      const { getByRole } = await renderWithFourPages();
+      selectForFolder("Page 1", "Page 2");
+      fireEvent.change(getByRole("textbox", { name: "Folder name" }), {
+        target: { value: "Drafts" },
+      });
+      fireEvent.click(getByRole("button", { name: "Create folder" }));
+
+      fireEvent.click(tab("Page 2"));
+      const sourceElement = API.createElement({ type: "rectangle" });
+      API.updateScene({ elements: [sourceElement] });
+      openInfo("Page 2");
+      fireEvent.click(
+        getDialog().getByRole("button", { name: "Duplicate page" }),
+      );
+
+      expect(navOrder()).toEqual([
+        "Page 3",
+        "Page 4",
+        "Drafts",
+        "Page 1",
+        "Page 2",
+        "Page 2 (1)",
+      ]);
+      const duplicate = pageInternals().pages.find(
+        (page) => page.name === "Page 2 (1)",
+      )!;
+      expect(duplicate.elements).toHaveLength(1);
+      expect(duplicate.elements[0].id).not.toBe(sourceElement.id);
+      expect(pageInternals().activePageId).toBe(duplicate.id);
+
+      fireEvent.click(tab("Page 3"));
+      openInfo("Page 3");
+      fireEvent.click(
+        getDialog().getByRole("button", { name: "Duplicate page" }),
+      );
+      expect(navOrder()).toEqual([
+        "Page 3",
+        "Page 3 (1)",
+        "Page 4",
+        "Drafts",
+        "Page 1",
+        "Page 2",
+        "Page 2 (1)",
+      ]);
+    });
 
     it("Shift + right-click selects pages instead of opening the page menu", async () => {
       const { queryByRole, getByRole } = await renderWithFourPages();

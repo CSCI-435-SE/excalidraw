@@ -139,6 +139,7 @@ import {
   getTextHyperlinkAtPoint,
   deepCopyElement,
   duplicateElements,
+  PAGE_ID_KEY,
   hasBoundTextElement,
   isArrowElement,
   isBindingElement,
@@ -389,10 +390,12 @@ import {
   createPageTree,
   deletePageFolder,
   deletePages,
+  getDuplicatePageName,
   getNextDefaultPageName,
   getPageFolder,
   getPagePosition,
   getPageSettings,
+  insertPageAfter,
   isPageInfoValid,
   moveNavItem,
   movePageToPosition,
@@ -3062,6 +3065,49 @@ class App extends React.Component<AppProps, AppState> {
     } else {
       this.setState({ openDialog: null });
     }
+  };
+
+  public duplicatePage = (pageId: string) => {
+    if (this.state.viewModeEnabled) {
+      return;
+    }
+    this.saveActivePage();
+    const original = this.pages.find((page) => page.id === pageId);
+    if (!original) {
+      return;
+    }
+
+    const id = nanoid();
+    const { duplicatedElements } = duplicateElements({
+      type: "everything",
+      elements: original.elements.filter(isNonDeletedElement),
+      overrides: this.props.isCollaborating
+        ? ({ duplicateElement }) => ({
+            customData: {
+              ...duplicateElement.customData,
+              [PAGE_ID_KEY]: id,
+            },
+          })
+        : undefined,
+    });
+    const duplicate: DrawingPage = {
+      ...original,
+      id,
+      name: getDuplicatePageName(this.pages, original.name),
+      elements: duplicatedElements,
+    };
+    this.pageTree = insertPageAfter(this.pageTree, pageId, id);
+    this.pages = orderPages([...this.pages, duplicate], this.pageTree);
+    this.activePageId = id;
+    this.history.clear();
+    this.updateScene({
+      elements: duplicate.elements,
+      appState: {
+        ...this.getPageActivationState(duplicate),
+        openDialog: null,
+      },
+      captureUpdate: CaptureUpdateAction.NEVER,
+    });
   };
 
   /** Applies a new page order/folder layout; scene and history are untouched. */

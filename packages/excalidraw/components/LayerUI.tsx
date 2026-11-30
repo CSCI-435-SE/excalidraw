@@ -683,6 +683,7 @@ const LayerUI = ({
               isSharedInfoReadOnly={appState.viewModeEnabled}
               isInFolder={app.isPageInFolder(pageId)}
               onRemoveFromFolder={() => app.removePageFromFolder(pageId)}
+              onDuplicate={() => app.duplicatePage(pageId)}
               onClose={() => setAppState({ openDialog: null })}
             />
           ) : null;
