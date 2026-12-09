@@ -174,6 +174,56 @@ describe("pages", () => {
     return result;
   };
 
+  it("keeps undo and redo histories independent across pages", async () => {
+    const { getByRole } = await renderWithPages(["page-one", "page-two"]);
+    const pageTwoExtra = API.createElement({
+      type: "rectangle",
+      id: "page-two-extra",
+    });
+    API.updateScene({
+      elements: [...h.elements, pageTwoExtra],
+      captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+    });
+
+    Keyboard.undo();
+    await waitFor(() => expect(liveIds()).toEqual(["page-two"]));
+
+    fireEvent.click(getByRole("button", { name: "Page 1" }));
+    expect(liveIds()).toEqual(["page-one"]);
+    const pageOneExtra = API.createElement({
+      type: "ellipse",
+      id: "page-one-extra",
+    });
+    API.updateScene({
+      elements: [...h.elements, pageOneExtra],
+      captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+    });
+    Keyboard.undo();
+    await waitFor(() => expect(liveIds()).toEqual(["page-one"]));
+
+    const branchElement = API.createElement({
+      type: "rectangle",
+      id: "page-one-branch",
+    });
+    API.updateScene({
+      elements: [...h.elements, branchElement],
+      captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+    });
+    expect(h.history.isRedoStackEmpty).toBe(true);
+
+    fireEvent.click(getByRole("button", { name: "Page 2" }));
+    expect(h.history.isRedoStackEmpty).toBe(false);
+    Keyboard.redo();
+    await waitFor(() =>
+      expect(liveIds()).toEqual(["page-two", "page-two-extra"]),
+    );
+
+    fireEvent.click(getByRole("button", { name: "Page 1" }));
+    await waitFor(() =>
+      expect(liveIds()).toEqual(["page-one", "page-one-branch"]),
+    );
+  }, 15000);
+
   describe("clearing mode", () => {
     const renderWithThreePages = () =>
       renderWithPages(["page-one", "page-two", "page-three"]);
@@ -809,6 +859,38 @@ describe("page info menu", () => {
     ).toBeNull();
   });
 
+  it("undoes and redoes page renames separately from canvas history", async () => {
+    const { getByRole, queryByRole } = await renderWithPages();
+    const pageMenu = within(getByRole("region", { name: "Pages" }));
+    fireEvent.click(getByRole("button", { name: "Page 2" }));
+    const element = API.createElement({ type: "rectangle", id: "page-two" });
+    API.updateScene({
+      elements: [element],
+      captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+    });
+    const undoStackLength = h.history.undoStack.length;
+
+    fireEvent.contextMenu(getByRole("button", { name: "Page 2" }));
+    clickDialogButton("Edit");
+    fireEvent.change(getNameInput(), { target: { value: "Roadmap" } });
+    clickDialogButton("Save");
+    expect(getByRole("button", { name: "Roadmap" })).toBeTruthy();
+
+    fireEvent.click(pageMenu.getByRole("button", { name: "Undo" }));
+    expect(queryByRole("button", { name: "Roadmap" })).toBeNull();
+    expect(getByRole("button", { name: "Page 2" })).toBeTruthy();
+    expect(
+      h.elements.filter((item) => !item.isDeleted).map(({ id }) => id),
+    ).toEqual(["page-two"]);
+    expect(h.history.undoStack).toHaveLength(undoStackLength);
+
+    fireEvent.click(pageMenu.getByRole("button", { name: "Redo" }));
+    expect(getByRole("button", { name: "Roadmap" })).toBeTruthy();
+    expect(
+      h.elements.filter((item) => !item.isDeleted).map(({ id }) => id),
+    ).toEqual(["page-two"]);
+  });
+
   it("cancel discards unsaved changes", async () => {
     const { getByRole } = await renderWithPages();
 
@@ -1216,15 +1298,20 @@ describe("deleting mode keeps the rest of the drawing intact", () => {
     expect(h.elements.filter((element) => !element.isDeleted)).toEqual([]);
   });
 
-  it("does not let undo replay the deleted page's edits on the next page", () => {
+  it("keeps the next page's undo history after deleting the active page", async () => {
     deletePagesNamed("Page 3");
 
     expect(elementIds()).toEqual(["two"]);
-    expect(h.history.isUndoStackEmpty).toBe(true);
+    expect(h.history.isUndoStackEmpty).toBe(false);
     Keyboard.undo();
-    expect(elementIds()).toEqual(["two"]);
-    expect(h.elements[0].isDeleted).toBe(false);
-  });
+    await waitFor(() =>
+      expect(
+        h.elements
+          .filter((element) => !element.isDeleted)
+          .map((element) => element.id),
+      ).toEqual([]),
+    );
+  }, 15000);
 });
 
 describe("all but current", () => {
@@ -1475,6 +1562,72 @@ describe("page reordering and folders (#162)", () => {
   const toastText = () =>
     document.querySelector(".Toast__message")?.textContent ?? null;
 
+  describe("page-management history", () => {
+    it("undoes and redoes page creation, deletion, and duplication", async () => {
+      const { getByRole } = await renderWithFourPages();
+      const pageMenu = within(getByRole("region", { name: "Pages" }));
+      const undoButton = () => pageMenu.getByRole("button", { name: "Undo" });
+      const redoButton = () => pageMenu.getByRole("button", { name: "Redo" });
+
+      fireEvent.click(pageMenu.getByRole("button", { name: "Add page" }));
+      expect(pageInternals().pages).toHaveLength(5);
+      const createdPage = pageInternals().pages[4];
+      const createdElement = API.createElement({
+        type: "rectangle",
+        id: "created-page-content",
+      });
+      API.updateScene({
+        elements: [createdElement],
+        captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+      });
+      expect(undoButton()).toHaveProperty("disabled", false);
+      fireEvent.click(undoButton());
+      await waitFor(() => expect(pageInternals().pages).toHaveLength(4));
+      expect(redoButton()).toHaveProperty("disabled", false);
+      fireEvent.click(redoButton());
+      await waitFor(() => expect(pageInternals().pages).toHaveLength(5));
+      expect(liveIds()).toEqual([createdElement.id]);
+
+      act(() => pageInternals().deletePages([createdPage.id]));
+      expect(pageInternals().pages).toHaveLength(4);
+      fireEvent.click(undoButton());
+      await waitFor(() =>
+        expect(pageInternals().pages.map((page) => page.id)).toContain(
+          createdPage.id,
+        ),
+      );
+      expect(liveIds()).toEqual([createdElement.id]);
+      fireEvent.click(redoButton());
+      await waitFor(() =>
+        expect(pageInternals().pages.map((page) => page.id)).not.toContain(
+          createdPage.id,
+        ),
+      );
+
+      openInfo("Page 2");
+      fireEvent.click(
+        getDialog().getByRole("button", { name: "Duplicate page" }),
+      );
+      expect(pageInternals().pages).toHaveLength(5);
+      fireEvent.click(undoButton());
+      await waitFor(() => expect(pageInternals().pages).toHaveLength(4));
+      fireEvent.click(redoButton());
+      await waitFor(() => expect(pageInternals().pages).toHaveLength(5));
+    });
+
+    it("undoes and redoes page reordering", async () => {
+      const { getByRole } = await renderWithFourPages();
+      const pageMenu = within(getByRole("region", { name: "Pages" }));
+
+      moveViaMenu("Page 4", "1");
+      expect(navOrder()).toEqual(["Page 4", "Page 1", "Page 2", "Page 3"]);
+      fireEvent.click(pageMenu.getByRole("button", { name: "Undo" }));
+      expect(navOrder()).toEqual(["Page 1", "Page 2", "Page 3", "Page 4"]);
+      fireEvent.click(pageMenu.getByRole("button", { name: "Redo" }));
+      expect(navOrder()).toEqual(["Page 4", "Page 1", "Page 2", "Page 3"]);
+    });
+  });
+
   describe("Criteria A: Shift + drag", () => {
     it("reorders a page and keeps every page's name", async () => {
       await renderWithFourPages();
@@ -1590,7 +1743,11 @@ describe("page reordering and folders (#162)", () => {
 
       fireEvent.click(tab("Page 2"));
       const sourceElement = API.createElement({ type: "rectangle" });
-      API.updateScene({ elements: [sourceElement] });
+      API.updateScene({
+        elements: [sourceElement],
+        captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+      });
+      expect(h.history.isUndoStackEmpty).toBe(false);
       openInfo("Page 2");
       fireEvent.click(
         getDialog().getByRole("button", { name: "Duplicate page" }),
@@ -1610,6 +1767,7 @@ describe("page reordering and folders (#162)", () => {
       expect(duplicate.elements).toHaveLength(1);
       expect(duplicate.elements[0].id).not.toBe(sourceElement.id);
       expect(pageInternals().activePageId).toBe(duplicate.id);
+      expect(h.history.isUndoStackEmpty).toBe(true);
 
       fireEvent.click(tab("Page 3"));
       openInfo("Page 3");

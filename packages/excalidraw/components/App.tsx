@@ -757,6 +757,17 @@ const gesture: Gesture = {
   initialScale: null,
 };
 
+type PageManagementSnapshot = Readonly<{
+  pages: readonly DrawingPage[];
+  pageTree: PageTree;
+  activePageId: string;
+}>;
+
+type PageManagementHistoryEntry = {
+  before: PageManagementSnapshot;
+  after: PageManagementSnapshot;
+};
+
 class App extends React.Component<AppProps, AppState> {
   canvas: AppClassProperties["canvas"];
   interactiveCanvas: AppClassProperties["interactiveCanvas"] = null;
@@ -803,6 +814,8 @@ class App extends React.Component<AppProps, AppState> {
   private activePageId: string;
   /** page navigation order and folders (#162); `pages` follows its order */
   private pageTree: PageTree;
+  private readonly pageManagementUndoStack: PageManagementHistoryEntry[] = [];
+  private readonly pageManagementRedoStack: PageManagementHistoryEntry[] = [];
   /** what the page selection (`pageClearingSelection`) is for: #159 clearing or #158 deleting */
   private pageSelectionMode: "clear" | "delete" = "clear";
   public excalidrawContainerValue: {
@@ -1036,6 +1049,7 @@ class App extends React.Component<AppProps, AppState> {
 
     this.store = new Store(this);
     this.history = new History(this.store);
+    this.history.setActivePageId(this.activePageId);
 
     this.excalidrawContainerValue = {
       container: this.excalidrawContainerRef.current,
@@ -1043,7 +1057,6 @@ class App extends React.Component<AppProps, AppState> {
     };
 
     this.fonts = new Fonts(this.scene);
-    this.history = new History(this.store);
 
     this.actionManager.registerAll(actions);
     this.actionManager.registerAction(createUndoAction(this.history));
@@ -2458,6 +2471,14 @@ class App extends React.Component<AppProps, AppState> {
                             onPageSelect={this.selectPage}
                             onPageCreate={this.createPage}
                             onPageInfoOpen={this.openPageInfo}
+                            canUndoPageManagement={
+                              this.pageManagementUndoStack.length > 0
+                            }
+                            canRedoPageManagement={
+                              this.pageManagementRedoStack.length > 0
+                            }
+                            onUndoPageManagement={this.undoPageManagement}
+                            onRedoPageManagement={this.redoPageManagement}
                             onEnterPageClearingMode={this.enterPageClearingMode}
                             onExitPageClearingMode={this.exitPageClearingMode}
                             onTogglePageForClearing={this.togglePageForClearing}
@@ -2795,6 +2816,178 @@ class App extends React.Component<AppProps, AppState> {
     );
   };
 
+  private capturePageManagementSnapshot = (): PageManagementSnapshot => {
+    this.saveActivePage();
+    return {
+      pages: this.pages,
+      pageTree: this.pageTree,
+      activePageId: this.activePageId,
+    };
+  };
+
+  private withPageManagementHistory = <T,>(operation: () => T): T => {
+    const before = this.capturePageManagementSnapshot();
+    const result = operation();
+    const after: PageManagementSnapshot = {
+      pages: this.pages,
+      pageTree: this.pageTree,
+      activePageId: this.activePageId,
+    };
+    if (!this.isPageManagementSnapshotEqual(before, after)) {
+      this.pageManagementUndoStack.push({ before, after });
+      this.pageManagementRedoStack.length = 0;
+    }
+    return result;
+  };
+
+  private isPageManagementSnapshotEqual = (
+    first: PageManagementSnapshot,
+    second: PageManagementSnapshot,
+  ) => {
+    if (
+      first.activePageId !== second.activePageId ||
+      first.pages.length !== second.pages.length ||
+      first.pageTree.length !== second.pageTree.length
+    ) {
+      return false;
+    }
+    for (let index = 0; index < first.pages.length; index++) {
+      const firstPage = first.pages[index];
+      const secondPage = second.pages[index];
+      if (
+        firstPage.id !== secondPage.id ||
+        firstPage.name !== secondPage.name ||
+        firstPage.description !== secondPage.description ||
+        firstPage.showThumbnail !== secondPage.showThumbnail ||
+        Object.keys(firstPage.settings).some(
+          (key) =>
+            firstPage.settings[key as keyof DrawingPage["settings"]] !==
+            secondPage.settings[key as keyof DrawingPage["settings"]],
+        )
+      ) {
+        return false;
+      }
+    }
+    for (let index = 0; index < first.pageTree.length; index++) {
+      const firstNode = first.pageTree[index];
+      const secondNode = second.pageTree[index];
+      if (firstNode.type !== secondNode.type) {
+        return false;
+      }
+      if (firstNode.type === "page" && secondNode.type === "page") {
+        if (firstNode.pageId !== secondNode.pageId) {
+          return false;
+        }
+      } else if (
+        firstNode.type === "folder" &&
+        secondNode.type === "folder" &&
+        (firstNode.id !== secondNode.id ||
+          firstNode.name !== secondNode.name ||
+          firstNode.collapsed !== secondNode.collapsed ||
+          firstNode.pageIds.length !== secondNode.pageIds.length ||
+          firstNode.pageIds.some(
+            (pageId, pageIndex) => pageId !== secondNode.pageIds[pageIndex],
+          ))
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  private restorePageManagementEntry = (
+    entry: PageManagementHistoryEntry,
+    targetKey: "before" | "after",
+    sourceKey: "before" | "after",
+  ) => {
+    const current = this.capturePageManagementSnapshot();
+    const target = entry[targetKey];
+    const source = entry[sourceKey];
+    const currentById = new Map(current.pages.map((page) => [page.id, page]));
+    const targetIds = new Set(target.pages.map((page) => page.id));
+
+    entry[sourceKey] = {
+      ...source,
+      pages: source.pages.map((page) => {
+        const currentPage = currentById.get(page.id);
+        return !targetIds.has(page.id) && currentPage
+          ? {
+              ...page,
+              elements: currentPage.elements,
+              settings: currentPage.settings,
+            }
+          : page;
+      }),
+    };
+
+    const sourceById = new Map(source.pages.map((page) => [page.id, page]));
+    this.pages = target.pages.map((page) => {
+      const currentPage = currentById.get(page.id);
+      if (!currentPage) {
+        return page;
+      }
+
+      const sourcePage = sourceById.get(page.id);
+      const settings = { ...currentPage.settings };
+      if (sourcePage) {
+        for (const key of Object.keys(page.settings) as Array<
+          keyof DrawingPage["settings"]
+        >) {
+          if (sourcePage.settings[key] !== page.settings[key]) {
+            Object.assign(settings, { [key]: page.settings[key] });
+          }
+        }
+      }
+      return {
+        ...page,
+        elements: currentPage.elements,
+        settings,
+      };
+    });
+    this.pageTree = target.pageTree;
+    this.activePageId = target.activePageId;
+    this.history.setActivePageId(target.activePageId);
+
+    const activePage = this.pages.find((page) => page.id === this.activePageId);
+    if (!activePage) {
+      throw new Error(
+        `Page management history references missing page ${this.activePageId}`,
+      );
+    }
+    this.updateScene({
+      elements: activePage.elements,
+      appState: {
+        ...this.getPageActivationState(activePage),
+        openDialog: null,
+        pageClearingSelection: null,
+      },
+      captureUpdate: CaptureUpdateAction.NEVER,
+    });
+  };
+
+  private undoPageManagement = () => {
+    const entry = this.pageManagementUndoStack.pop();
+    if (!entry) {
+      return;
+    }
+    this.restorePageManagementEntry(entry, "before", "after");
+    this.pageManagementRedoStack.push(entry);
+  };
+
+  private redoPageManagement = () => {
+    const entry = this.pageManagementRedoStack.pop();
+    if (!entry) {
+      return;
+    }
+    this.restorePageManagementEntry(entry, "after", "before");
+    this.pageManagementUndoStack.push(entry);
+  };
+
+  private clearPageManagementHistory = () => {
+    this.pageManagementUndoStack.length = 0;
+    this.pageManagementRedoStack.length = 0;
+  };
+
   private getPagesForUI = (): readonly DrawingPage[] => {
     const elements = this.scene.getElementsIncludingDeleted();
     const settings = getPageSettings(this.state);
@@ -2943,7 +3136,7 @@ class App extends React.Component<AppProps, AppState> {
     const activePage = pages.find((page) => page.id === activePageId)!;
     if (removedActivePage) {
       this.activePageId = activePageId;
-      this.history.clear();
+      this.history.setActivePageId(activePageId);
       // the page is gone: so is anything being drawn on it (the activation
       // state drops the element in progress)
       this.updateScene({
@@ -2973,6 +3166,8 @@ class App extends React.Component<AppProps, AppState> {
     this.activePageId = page.id;
     this.pageTree = createPageTree(this.pages);
     this.history.clear();
+    this.history.setActivePageId(page.id);
+    this.clearPageManagementHistory();
     this.updateScene({
       elements: page.elements,
       appState: this.getPageActivationState(page),
@@ -2992,7 +3187,7 @@ class App extends React.Component<AppProps, AppState> {
 
     this.saveActivePage();
     this.activePageId = pageId;
-    this.history.clear();
+    this.history.setActivePageId(pageId);
     this.updateScene({
       elements: page.elements,
       appState: this.getPageActivationState(page),
@@ -3031,82 +3226,82 @@ class App extends React.Component<AppProps, AppState> {
       return;
     }
 
-    const isActive = pageId === this.activePageId;
-    const currentSettings = isActive
-      ? getPageSettings(this.state)
-      : target.settings;
-    const gridSettings = {
-      ...patch.grid,
-      // opacity 0 hid the grid, so showing it again starts fully visible
-      gridOpacity:
-        patch.grid.gridModeEnabled && currentSettings.gridOpacity === 0
-          ? DEFAULT_GRID_OPACITY
-          : currentSettings.gridOpacity,
-    };
+    this.withPageManagementHistory(() => {
+      const isActive = pageId === this.activePageId;
+      const currentSettings = isActive
+        ? getPageSettings(this.state)
+        : target.settings;
+      const gridSettings = {
+        ...patch.grid,
+        // opacity 0 hid the grid, so showing it again starts fully visible
+        gridOpacity:
+          patch.grid.gridModeEnabled && currentSettings.gridOpacity === 0
+            ? DEFAULT_GRID_OPACITY
+            : currentSettings.gridOpacity,
+      };
 
-    this.pages = this.pages.map((page) =>
-      page.id === pageId
-        ? {
-            ...page,
-            name,
-            description: patch.description,
-            showThumbnail: patch.showThumbnail,
-            // the active page's settings live in this.state and are written
-            // back by saveActivePage(), so only inactive pages update here
-            settings: isActive
-              ? page.settings
-              : { ...page.settings, ...gridSettings },
-          }
-        : page,
-    );
+      this.pages = this.pages.map((page) =>
+        page.id === pageId
+          ? {
+              ...page,
+              name,
+              description: patch.description,
+              showThumbnail: patch.showThumbnail,
+              settings: { ...page.settings, ...gridSettings },
+            }
+          : page,
+      );
 
-    if (isActive) {
-      this.setState({ ...gridSettings, openDialog: null });
-    } else {
-      this.setState({ openDialog: null });
-    }
+      if (isActive) {
+        this.setState({ ...gridSettings, openDialog: null });
+      } else {
+        this.setState({ openDialog: null });
+      }
+    });
   };
 
   public duplicatePage = (pageId: string) => {
-    if (this.state.viewModeEnabled) {
-      return;
-    }
-    this.saveActivePage();
-    const original = this.pages.find((page) => page.id === pageId);
-    if (!original) {
-      return;
-    }
+    this.withPageManagementHistory(() => {
+      if (this.state.viewModeEnabled) {
+        return;
+      }
+      this.saveActivePage();
+      const original = this.pages.find((page) => page.id === pageId);
+      if (!original) {
+        return;
+      }
 
-    const id = nanoid();
-    const { duplicatedElements } = duplicateElements({
-      type: "everything",
-      elements: original.elements.filter(isNonDeletedElement),
-      overrides: this.props.isCollaborating
-        ? ({ duplicateElement }) => ({
-            customData: {
-              ...duplicateElement.customData,
-              [PAGE_ID_KEY]: id,
-            },
-          })
-        : undefined,
-    });
-    const duplicate: DrawingPage = {
-      ...original,
-      id,
-      name: getDuplicatePageName(this.pages, original.name),
-      elements: duplicatedElements,
-    };
-    this.pageTree = insertPageAfter(this.pageTree, pageId, id);
-    this.pages = orderPages([...this.pages, duplicate], this.pageTree);
-    this.activePageId = id;
-    this.history.clear();
-    this.updateScene({
-      elements: duplicate.elements,
-      appState: {
-        ...this.getPageActivationState(duplicate),
-        openDialog: null,
-      },
-      captureUpdate: CaptureUpdateAction.NEVER,
+      const id = nanoid();
+      const { duplicatedElements } = duplicateElements({
+        type: "everything",
+        elements: original.elements.filter(isNonDeletedElement),
+        overrides: this.props.isCollaborating
+          ? ({ duplicateElement }) => ({
+              customData: {
+                ...duplicateElement.customData,
+                [PAGE_ID_KEY]: id,
+              },
+            })
+          : undefined,
+      });
+      const duplicate: DrawingPage = {
+        ...original,
+        id,
+        name: getDuplicatePageName(this.pages, original.name),
+        elements: duplicatedElements,
+      };
+      this.pageTree = insertPageAfter(this.pageTree, pageId, id);
+      this.pages = orderPages([...this.pages, duplicate], this.pageTree);
+      this.activePageId = id;
+      this.history.setActivePageId(id);
+      this.updateScene({
+        elements: duplicate.elements,
+        appState: {
+          ...this.getPageActivationState(duplicate),
+          openDialog: null,
+        },
+        captureUpdate: CaptureUpdateAction.NEVER,
+      });
     });
   };
 
@@ -3137,7 +3332,9 @@ class App extends React.Component<AppProps, AppState> {
       this.setToast({ message: t("errors.invalidPagePosition") });
       return false;
     }
-    this.applyPageTree(movePageToPosition(this.pageTree, pageId, position));
+    this.withPageManagementHistory(() =>
+      this.applyPageTree(movePageToPosition(this.pageTree, pageId, position)),
+    );
     return true;
   };
 
@@ -3149,7 +3346,11 @@ class App extends React.Component<AppProps, AppState> {
     if (this.state.viewModeEnabled) {
       return;
     }
-    this.applyPageTree(moveNavItem(this.pageTree, dragged, target, placement));
+    this.withPageManagementHistory(() =>
+      this.applyPageTree(
+        moveNavItem(this.pageTree, dragged, target, placement),
+      ),
+    );
   };
 
   private createPageFolder = (pageIds: readonly string[], name: string) => {
@@ -3162,13 +3363,17 @@ class App extends React.Component<AppProps, AppState> {
     ) {
       return;
     }
-    this.applyPageTree(
-      createPageFolder(this.pageTree, pageIds, nanoid(), name),
+    this.withPageManagementHistory(() =>
+      this.applyPageTree(
+        createPageFolder(this.pageTree, pageIds, nanoid(), name),
+      ),
     );
   };
 
   private togglePageFolder = (folderId: string) => {
-    this.applyPageTree(togglePageFolder(this.pageTree, folderId));
+    this.withPageManagementHistory(() =>
+      this.applyPageTree(togglePageFolder(this.pageTree, folderId)),
+    );
   };
 
   /** Deletes the folder only; its pages move back to the top level. */
@@ -3176,7 +3381,9 @@ class App extends React.Component<AppProps, AppState> {
     if (this.state.viewModeEnabled) {
       return;
     }
-    this.applyPageTree(deletePageFolder(this.pageTree, folderId));
+    this.withPageManagementHistory(() =>
+      this.applyPageTree(deletePageFolder(this.pageTree, folderId)),
+    );
   };
 
   public isPageInFolder = (pageId: string): boolean =>
@@ -3187,54 +3394,65 @@ class App extends React.Component<AppProps, AppState> {
     if (this.state.viewModeEnabled || !getPageFolder(this.pageTree, pageId)) {
       return;
     }
-    this.applyPageTree(removePageFromFolder(this.pageTree, pageId));
+    this.withPageManagementHistory(() =>
+      this.applyPageTree(removePageFromFolder(this.pageTree, pageId)),
+    );
   };
 
   private createPage = () => {
-    // view mode: pages can be switched, not changed (#158, #167)
-    if (this.state.viewModeEnabled) {
-      return;
-    }
-    const page = createPage(
-      nanoid(),
-      getNextDefaultPageName(this.pages, t("labels.page")),
-    );
-    this.saveActivePage();
-    this.pages = [...this.pages, page];
-    this.pageTree = syncPageTree(this.pageTree, this.pages);
-    this.activePageId = page.id;
-    this.history.clear();
-    this.updateScene({
-      elements: page.elements,
-      appState: this.getPageActivationState(page),
-      captureUpdate: CaptureUpdateAction.NEVER,
+    this.withPageManagementHistory(() => {
+      // view mode: pages can be switched, not changed (#158, #167)
+      if (this.state.viewModeEnabled) {
+        return;
+      }
+      const page = createPage(
+        nanoid(),
+        getNextDefaultPageName(this.pages, t("labels.page")),
+      );
+      this.saveActivePage();
+      this.pages = [...this.pages, page];
+      this.pageTree = syncPageTree(this.pageTree, this.pages);
+      this.activePageId = page.id;
+      this.history.setActivePageId(page.id);
+      this.updateScene({
+        elements: page.elements,
+        appState: this.getPageActivationState(page),
+        captureUpdate: CaptureUpdateAction.NEVER,
+      });
     });
   };
 
   private deletePages = (pageIds: readonly string[]) => {
-    // shortcut: view mode is the only lock, revisit with real permissions
-    if (this.state.viewModeEnabled) {
-      return;
-    }
-    const previousActivePageId = this.activePageId;
-    const result = deletePages(this.pages, pageIds, this.activePageId, nanoid);
-    this.pages = [...result.pages];
-    this.activePageId = result.activePageId;
-    this.pageTree = syncPageTree(this.pageTree, this.pages);
+    this.withPageManagementHistory(() => {
+      // shortcut: view mode is the only lock, revisit with real permissions
+      if (this.state.viewModeEnabled) {
+        return;
+      }
+      const previousActivePageId = this.activePageId;
+      const result = deletePages(
+        this.pages,
+        pageIds,
+        this.activePageId,
+        nanoid,
+      );
+      this.pages = [...result.pages];
+      this.activePageId = result.activePageId;
+      this.pageTree = syncPageTree(this.pageTree, this.pages);
 
-    if (result.activePageId === previousActivePageId) {
-      // scene unchanged; re-render so the page list drops the deleted pages
-      this.triggerRender();
-      return;
-    }
-    const page = this.pages.find(
-      (candidate) => candidate.id === result.activePageId,
-    )!;
-    this.history.clear();
-    this.updateScene({
-      elements: page.elements,
-      appState: this.getPageActivationState(page),
-      captureUpdate: CaptureUpdateAction.NEVER,
+      if (result.activePageId === previousActivePageId) {
+        // scene unchanged; re-render so the page list drops the deleted pages
+        this.triggerRender();
+        return;
+      }
+      const page = this.pages.find(
+        (candidate) => candidate.id === result.activePageId,
+      )!;
+      this.history.setActivePageId(result.activePageId);
+      this.updateScene({
+        elements: page.elements,
+        appState: this.getPageActivationState(page),
+        captureUpdate: CaptureUpdateAction.NEVER,
+      });
     });
   };
 
@@ -3731,6 +3949,7 @@ class App extends React.Component<AppProps, AppState> {
         ? sceneActionResult.appState!.activePageId!
         : pages[0].id;
       const activePage = pages.find((page) => page.id === this.activePageId)!;
+      this.history.setActivePageId(this.activePageId);
       sceneActionResult = {
         ...sceneActionResult,
         elements: activePage.elements,
@@ -3864,6 +4083,7 @@ class App extends React.Component<AppProps, AppState> {
       }));
       this.resetStore();
       this.resetHistory();
+      this.clearPageManagementHistory();
     },
   );
 
@@ -3996,6 +4216,7 @@ class App extends React.Component<AppProps, AppState> {
 
     this.resetStore();
     this.resetHistory();
+    this.clearPageManagementHistory();
     this.syncActionResult({
       elements: restoredElements,
       appState: restoredAppState,
