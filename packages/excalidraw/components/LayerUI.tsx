@@ -113,6 +113,10 @@ interface LayerUIProps {
   onPageSelect: (pageId: string) => void;
   onPageCreate: () => void;
   onPageInfoOpen: (pageId: string) => void;
+  canUndoPageManagement: boolean;
+  canRedoPageManagement: boolean;
+  onUndoPageManagement: () => void;
+  onRedoPageManagement: () => void;
   onEnterPageClearingMode: () => void;
   onExitPageClearingMode: () => void;
   onTogglePageForClearing: (pageId: string) => void;
@@ -194,6 +198,10 @@ const LayerUI = ({
   onPageSelect,
   onPageCreate,
   onPageInfoOpen,
+  canUndoPageManagement,
+  canRedoPageManagement,
+  onUndoPageManagement,
+  onRedoPageManagement,
   onEnterPageClearingMode,
   onExitPageClearingMode,
   onTogglePageForClearing,
@@ -531,6 +539,10 @@ const LayerUI = ({
               onSelectPage={onPageSelect}
               onCreatePage={onPageCreate}
               onOpenPageInfo={onPageInfoOpen}
+              canUndoPageManagement={canUndoPageManagement}
+              canRedoPageManagement={canRedoPageManagement}
+              onUndoPageManagement={onUndoPageManagement}
+              onRedoPageManagement={onRedoPageManagement}
               clearingSelection={appState.pageClearingSelection}
               onEnterClearingMode={onEnterPageClearingMode}
               onExitClearingMode={onExitPageClearingMode}

@@ -130,8 +130,19 @@ export class History {
     [HistoryChangedEvent]
   >();
 
-  public readonly undoStack: HistoryDelta[] = [];
-  public readonly redoStack: HistoryDelta[] = [];
+  private readonly histories = new Map<
+    string | null,
+    { undoStack: HistoryDelta[]; redoStack: HistoryDelta[] }
+  >();
+  private activePageId: string | null = null;
+
+  public get undoStack() {
+    return this.getActiveHistory().undoStack;
+  }
+
+  public get redoStack() {
+    return this.getActiveHistory().redoStack;
+  }
 
   public get isUndoStackEmpty() {
     return this.undoStack.length === 0;
@@ -143,9 +154,25 @@ export class History {
 
   constructor(private readonly store: Store) {}
 
+  public setActivePageId(pageId: string) {
+    if (this.activePageId === pageId) {
+      return;
+    }
+    this.activePageId = pageId;
+    this.getActiveHistory();
+    this.onHistoryChangedEmitter.trigger(
+      new HistoryChangedEvent(this.isUndoStackEmpty, this.isRedoStackEmpty),
+    );
+  }
+
   public clear() {
-    this.undoStack.length = 0;
-    this.redoStack.length = 0;
+    for (const { undoStack, redoStack } of this.histories.values()) {
+      undoStack.length = 0;
+      redoStack.length = 0;
+    }
+    this.onHistoryChangedEmitter.trigger(
+      new HistoryChangedEvent(this.isUndoStackEmpty, this.isRedoStackEmpty),
+    );
   }
 
   /**
@@ -264,6 +291,15 @@ export class History {
         new HistoryChangedEvent(this.isUndoStackEmpty, this.isRedoStackEmpty),
       );
     }
+  }
+
+  private getActiveHistory() {
+    let history = this.histories.get(this.activePageId);
+    if (!history) {
+      history = { undoStack: [], redoStack: [] };
+      this.histories.set(this.activePageId, history);
+    }
+    return history;
   }
 
   private static pop(stack: HistoryDelta[]): HistoryDelta | null {

@@ -292,6 +292,10 @@ export const Pages = ({
   onSelectPage,
   onCreatePage,
   onOpenPageInfo,
+  canUndoPageManagement,
+  canRedoPageManagement,
+  onUndoPageManagement,
+  onRedoPageManagement,
   clearingSelection,
   onEnterClearingMode,
   onExitClearingMode,
@@ -316,6 +320,10 @@ export const Pages = ({
   onSelectPage: (pageId: string) => void;
   onCreatePage: () => void;
   onOpenPageInfo: (pageId: string) => void;
+  canUndoPageManagement: boolean;
+  canRedoPageManagement: boolean;
+  onUndoPageManagement: () => void;
+  onRedoPageManagement: () => void;
   /** `null` when not in clearing mode */
   clearingSelection: readonly string[] | null;
   onEnterClearingMode: () => void;
@@ -784,6 +792,26 @@ export const Pages = ({
           <p>{t("clearPagesDialog.content", { count: selectedCount })}</p>
         </ConfirmDialog>
       )}
+      <div className="page-navigation__actions-row">
+        <button
+          type="button"
+          className="page-navigation__add"
+          aria-label={t("buttons.undo")}
+          onClick={onUndoPageManagement}
+          disabled={!canUndoPageManagement || appState.viewModeEnabled}
+        >
+          {t("buttons.undo")}
+        </button>
+        <button
+          type="button"
+          className="page-navigation__add"
+          aria-label={t("buttons.redo")}
+          onClick={onRedoPageManagement}
+          disabled={!canRedoPageManagement || appState.viewModeEnabled}
+        >
+          {t("buttons.redo")}
+        </button>
+      </div>
     </div>
   );
 };
