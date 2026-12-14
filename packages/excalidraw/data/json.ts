@@ -56,14 +56,19 @@ export const serializeAsJSON = (
   files: BinaryFiles,
   type: "local" | "database",
 ): string => {
-  const allElements = appState.pages
-    ? appState.pages.flatMap((page) => page.elements)
-    : elements;
+  // Multi-page drawings (#166): the top-level `elements` holds every page's
+  // elements, stacked in place in page order, so versions that predate pages
+  // (and only read this array) still show the whole drawing. The current
+  // version restores from `appState.pages` and ignores this array. Database
+  // saves strip `pages`, so they keep the elements they were given.
+  const pages =
+    type === "local" && appState.pages?.length ? appState.pages : null;
+  const allElements = pages ? pages.flatMap((page) => page.elements) : elements;
   const data: ExportedDataState = {
     type: EXPORT_DATA_TYPES.excalidraw,
     version: VERSIONS.excalidraw,
     source: getExportSource(),
-    elements,
+    elements: allElements,
     appState:
       type === "local"
         ? cleanAppStateForExport(appState)
