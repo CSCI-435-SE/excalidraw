@@ -318,3 +318,152 @@ describe("page picker in the save dialog (#164)", () => {
     expect(saveButton(dialog).disabled).toBe(false);
   });
 });
+
+describe("page picker in the image dialog (#164)", () => {
+  beforeEach(async () => {
+    unmountComponent();
+    localStorage.clear();
+    vi.mocked(fileSave).mockClear();
+    vi.mocked(fileSave).mockResolvedValue({ name: "Saved.svg" } as any);
+  });
+
+  afterEach(() => {
+    vi.mocked(fileSave).mockResolvedValue({
+      name: "Saved.excalidraw",
+    } as any);
+  });
+
+  const openDialog = async () => {
+    API.setAppState({ openDialog: { name: "imageExport" } });
+    return within(await screen.findByRole("dialog"));
+  };
+  type Dialog = Awaited<ReturnType<typeof openDialog>>;
+
+  const pickMode = (dialog: Dialog, name: string) =>
+    fireEvent.click(dialog.getByRole("radio", { name }));
+  const exportButton = (dialog: Dialog, type: "PNG" | "SVG") =>
+    dialog.getByRole("button", {
+      name: `Export to ${type}`,
+    }) as HTMLButtonElement;
+  const tick = (dialog: Dialog, name: string) =>
+    fireEvent.click(dialog.getByRole("checkbox", { name }));
+
+  const getExported = async () => {
+    await waitFor(() => expect(fileSave).toHaveBeenCalledTimes(1));
+    const [blob, options] = vi.mocked(fileSave).mock.calls[0];
+    return { blob: await blob, options };
+  };
+
+  /** loads the scene embedded in an exported SVG */
+  const loadEmbedded = async (svg: string) =>
+    loadFromBlob(new Blob([svg], { type: "image/svg+xml" }), null, null);
+
+  it("exports the open page by default", async () => {
+    await setup();
+    API.setAppState({ exportEmbedScene: true });
+    const dialog = await openDialog();
+
+    fireEvent.click(exportButton(dialog, "SVG"));
+
+    const { blob, options } = await getExported();
+    const svg = await readBlob(blob);
+    expect(svg).toContain('fill="#222222"');
+    expect((await loadEmbedded(svg)).elements.map((el) => el.id)).toEqual([
+      "el-2",
+    ]);
+    expect(options.name).toBe("Drawing - Second");
+  });
+
+  it("exports a page that isn't open, with its own background", async () => {
+    await setup();
+    API.setAppState({ exportEmbedScene: true });
+    const dialog = await openDialog();
+
+    pickMode(dialog, "Selected pages");
+    tick(dialog, "2. Second");
+    tick(dialog, "3. Third: a/b");
+    fireEvent.click(exportButton(dialog, "SVG"));
+
+    const { blob, options } = await getExported();
+    const svg = await readBlob(blob);
+    expect(svg).toContain('fill="#333333"');
+    expect(svg).not.toContain('fill="#222222"');
+    const embedded = await loadEmbedded(svg);
+    expect(embedded.elements.map((el) => el.id)).toEqual(["el-3"]);
+    expect(Object.keys(embedded.files)).toEqual(["file-3"]);
+    expect(options.name).toBe("Drawing - Third_ a_b");
+    // the editor itself stays where it was
+    expect(h.app.getActivePageId()).toBe("p2");
+    expect(h.state.viewBackgroundColor).toBe("#222222");
+  });
+
+  it("exports a page that isn't open to PNG", async () => {
+    await setup();
+    // jsdom never loads images, so the PNG needs a page without one
+    act(() =>
+      h.app.setPageElements(
+        new Map([["p1", [API.createElement({ type: "rectangle" })]]]),
+      ),
+    );
+    const dialog = await openDialog();
+
+    pickMode(dialog, "Selected pages");
+    tick(dialog, "2. Second");
+    tick(dialog, "1. First");
+    fireEvent.click(exportButton(dialog, "PNG"));
+
+    const { blob, options } = await getExported();
+    expect(blob.type).toBe("image/png");
+    expect(options.name).toBe("Drawing - First");
+    expect(options.extension).toBe("png");
+  });
+
+  it("doesn't make an image of one page the drawing's active file", async () => {
+    await setup();
+    API.setAppState({ exportEmbedScene: true });
+    const { fileHandle } = h.state;
+    const dialog = await openDialog();
+
+    fireEvent.click(exportButton(dialog, "SVG"));
+
+    await waitFor(() => expect(h.state.toast).not.toBeNull());
+    expect(h.state.fileHandle).toBe(fileHandle);
+  });
+
+  it("offers 'only selected' just for the open page", async () => {
+    await setup();
+    API.setAppState({ selectedElementIds: { "el-2": true } });
+    const dialog = await openDialog();
+    expect(dialog.queryByText("Only selected")).not.toBeNull();
+
+    pickMode(dialog, "Selected pages");
+    tick(dialog, "2. Second");
+    tick(dialog, "1. First");
+
+    expect(dialog.queryByText("Only selected")).toBeNull();
+  });
+
+  it("can't export while no page is ticked", async () => {
+    await setup();
+    const dialog = await openDialog();
+
+    pickMode(dialog, "Selected pages");
+    tick(dialog, "2. Second");
+
+    expect(exportButton(dialog, "PNG").disabled).toBe(true);
+    expect(exportButton(dialog, "SVG").disabled).toBe(true);
+  });
+
+  it("keeps the name and active file behaviour of single-page drawings", async () => {
+    await render(<Excalidraw name="Drawing" />);
+    API.setElements([API.createElement({ type: "rectangle", id: "only" })]);
+    API.setAppState({ exportEmbedScene: true });
+    const dialog = await openDialog();
+    expect(dialog.queryByRole("radio", { name: "Current page" })).toBeNull();
+
+    fireEvent.click(exportButton(dialog, "SVG"));
+
+    expect((await getExported()).options.name).toBe("Drawing");
+    await waitFor(() => expect(h.state.fileHandle?.name).toBe("Saved.svg"));
+  });
+});

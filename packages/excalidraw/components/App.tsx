@@ -396,6 +396,7 @@ import {
   getDuplicatePageName,
   getNextDefaultPageName,
   getPageFolder,
+  getPagesExportName,
   getPagePosition,
   getPageSettings,
   insertPageAfter,
@@ -3758,24 +3759,35 @@ class App extends React.Component<AppProps, AppState> {
   public onExportImage = async (
     type: keyof typeof EXPORT_IMAGE_TYPES,
     elements: ExportedElements,
-    opts: { exportingFrame: NonDeleted<ExcalidrawFrameLikeElement> | null },
+    opts: {
+      exportingFrame: NonDeleted<ExcalidrawFrameLikeElement> | null;
+      /** the page `elements` are from, if it's one of several (#164) */
+      page?: DrawingPage;
+    },
   ) => {
     trackEvent("export", type, "ui");
+    const { page } = opts;
+    const appState = page ? { ...this.state, ...page.settings } : this.state;
     try {
       const fileHandle = await exportCanvas(
         type,
         elements,
-        this.state,
+        appState,
         this.files,
         {
-          exportBackground: this.state.exportBackground,
-          name: this.getName(),
-          viewBackgroundColor: this.state.viewBackgroundColor,
+          exportBackground: appState.exportBackground,
+          name: page
+            ? getPagesExportName(this.getName(), [page])
+            : this.getName(),
+          viewBackgroundColor: appState.viewBackgroundColor,
           exportingFrame: opts.exportingFrame,
         },
       );
 
       if (
+        // an image of one page doesn't become the whole drawing's file, so
+        // the next save can't replace it with another page
+        !page &&
         this.state.exportEmbedScene &&
         fileHandle &&
         isImageFileHandle(fileHandle)
