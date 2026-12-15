@@ -40,6 +40,8 @@ type ElementsClipboard = {
   type: typeof EXPORT_DATA_TYPES.excalidrawClipboard;
   elements: readonly NonDeletedExcalidrawElement[];
   files: BinaryFiles | undefined;
+  /** page the elements were copied from (#163) */
+  sourcePageId?: string;
 };
 
 export type PastedMixedContent = { type: "text" | "imageUrl"; value: string }[];
@@ -51,6 +53,8 @@ export interface ClipboardData {
   mixedContent?: PastedMixedContent;
   errorMessage?: string;
   programmaticAPI?: boolean;
+  /** page the elements were copied from (#163) */
+  sourcePageId?: string;
 }
 
 type AllowedPasteMimeTypes = typeof ALLOWED_PASTE_MIME_TYPES[number];
@@ -73,7 +77,11 @@ export const probablySupportsClipboardBlob =
 
 const clipboardContainsElements = (
   contents: any,
-): contents is { elements: ExcalidrawElement[]; files?: BinaryFiles } => {
+): contents is {
+  elements: ExcalidrawElement[];
+  files?: BinaryFiles;
+  sourcePageId?: unknown;
+} => {
   if (
     [
       EXPORT_DATA_TYPES.excalidraw,
@@ -143,9 +151,11 @@ export const createPasteEvent = ({
 export const serializeAsClipboardJSON = ({
   elements,
   files,
+  sourcePageId,
 }: {
   elements: readonly NonDeletedExcalidrawElement[];
   files: BinaryFiles | null;
+  sourcePageId?: string;
 }) => {
   const elementsMap = arrayToMap(elements);
   const framesToCopy = new Set<ExcalidrawFrameLikeElement>(
@@ -187,6 +197,7 @@ export const serializeAsClipboardJSON = ({
       return element;
     }),
     files: files ? _files : undefined,
+    ...(sourcePageId ? { sourcePageId } : {}),
   };
 
   return JSON.stringify(contents);
@@ -197,8 +208,11 @@ export const copyToClipboard = async (
   files: BinaryFiles | null,
   /** supply if available to make the operation more certain to succeed */
   clipboardEvent?: ClipboardEvent | null,
+  /** page the elements are copied from, so a paste on another page keeps
+   * their position (#163) */
+  sourcePageId?: string,
 ) => {
-  const json = serializeAsClipboardJSON({ elements, files });
+  const json = serializeAsClipboardJSON({ elements, files, sourcePageId });
 
   await copyTextToSystemClipboard(
     {
@@ -547,6 +561,10 @@ export const parseClipboard = async (
           ? JSON.stringify(systemClipboardData.elements, null, 2)
           : undefined,
         programmaticAPI,
+        sourcePageId:
+          typeof systemClipboardData.sourcePageId === "string"
+            ? systemClipboardData.sourcePageId
+            : undefined,
       };
     }
   } catch {}

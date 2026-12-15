@@ -315,6 +315,14 @@
     }
   }
 
+  // canvas elements dragged over this tab move to its page on drop (#163)
+  .page-navigation__item--transfer-target {
+    border-color: var(--color-primary);
+    border-style: dashed;
+    box-shadow: 0 0 0 2px var(--color-primary);
+    background: var(--color-primary-light);
+  }
+
   .page-navigation__item--folder-selected {
     border-color: var(--color-primary);
     box-shadow: 0 0 0 1px var(--color-primary);

@@ -201,6 +201,33 @@ export class History {
     );
   }
 
+  /**
+   * Record a change made to a page's elements while that page isn't open,
+   * e.g. elements moved onto it from another page (#163). It is undone the
+   * next time the user undoes on that page.
+   */
+  public recordForPage(pageId: string, delta: StoreDelta) {
+    if (pageId === this.activePageId) {
+      this.record(delta);
+      return;
+    }
+    if (delta.isEmpty() || delta instanceof HistoryDelta) {
+      return;
+    }
+
+    let history = this.histories.get(pageId);
+    if (!history) {
+      history = { undoStack: [], redoStack: [] };
+      this.histories.set(pageId, history);
+    }
+
+    const historyDelta = HistoryDelta.inverse(delta);
+    history.undoStack.push(historyDelta);
+    if (!historyDelta.elements.isEmpty()) {
+      history.redoStack.length = 0;
+    }
+  }
+
   public undo(elements: SceneElementsMap, appState: AppState) {
     return this.perform(
       elements,

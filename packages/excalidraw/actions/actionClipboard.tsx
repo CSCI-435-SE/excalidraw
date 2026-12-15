@@ -1,9 +1,16 @@
-import { isTextElement } from "@excalidraw/element";
+import {
+  getBoundTextElement,
+  getPathTargetElements,
+  isPathElement,
+  isTextElement,
+} from "@excalidraw/element";
 import { getTextFromElements } from "@excalidraw/element";
 
-import { CODES, KEYS, isFirefox } from "@excalidraw/common";
+import { CODES, KEYS, arrayToMap, isFirefox } from "@excalidraw/common";
 
 import { CaptureUpdateAction } from "@excalidraw/element";
+
+import type { NonDeletedExcalidrawElement } from "@excalidraw/element/types";
 
 import {
   copyTextToSystemClipboard,
@@ -20,20 +27,59 @@ import { t } from "../i18n";
 import { actionDeleteSelected } from "./actionDeleteSelected";
 import { register } from "./register";
 
+/**
+ * Copying a motion path also copies the element (or group) it moves, so
+ * the pasted path still has something to animate (#163). The result keeps
+ * scene order.
+ */
+export const withPathTargets = (
+  selected: readonly NonDeletedExcalidrawElement[],
+  sceneElements: readonly NonDeletedExcalidrawElement[],
+): readonly NonDeletedExcalidrawElement[] => {
+  const ids = new Set(selected.map((element) => element.id));
+  const sizeBefore = ids.size;
+  for (const element of selected) {
+    if (isPathElement(element)) {
+      for (const target of getPathTargetElements(element, sceneElements)) {
+        ids.add(target.id);
+        const boundText = getBoundTextElement(
+          target,
+          arrayToMap(sceneElements),
+        );
+        if (boundText) {
+          ids.add(boundText.id);
+        }
+      }
+    }
+  }
+  if (ids.size === sizeBefore) {
+    return selected;
+  }
+  return sceneElements.filter((element) => ids.has(element.id));
+};
+
 export const actionCopy = register<ClipboardEvent | null>({
   name: "copy",
   label: "labels.copy",
   icon: DuplicateIcon,
   trackEvent: { category: "element" },
   perform: async (elements, appState, event, app) => {
-    const elementsToCopy = app.scene.getSelectedElements({
-      selectedElementIds: appState.selectedElementIds,
-      includeBoundTextElement: true,
-      includeElementsInFrames: true,
-    });
+    const elementsToCopy = withPathTargets(
+      app.scene.getSelectedElements({
+        selectedElementIds: appState.selectedElementIds,
+        includeBoundTextElement: true,
+        includeElementsInFrames: true,
+      }),
+      app.scene.getNonDeletedElements(),
+    );
 
     try {
-      await copyToClipboard(elementsToCopy, app.files, event);
+      await copyToClipboard(
+        elementsToCopy,
+        app.files,
+        event,
+        app.getActivePageId(),
+      );
     } catch (error: any) {
       return {
         captureUpdate: CaptureUpdateAction.EVENTUALLY,
