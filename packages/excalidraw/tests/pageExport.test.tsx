@@ -6,6 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { strFromU8, unzipSync } from "fflate";
 import { vi } from "vitest";
 
 import { CaptureUpdateAction } from "@excalidraw/element";
@@ -335,7 +336,14 @@ describe("page picker in the image dialog (#164)", () => {
 
   const openDialog = async () => {
     API.setAppState({ openDialog: { name: "imageExport" } });
-    return within(await screen.findByRole("dialog"));
+    // not by role: the properties panel's color picker is a "dialog" too
+    return within(
+      await waitFor(() => {
+        const modal = document.querySelector<HTMLElement>(".ImageExportModal");
+        expect(modal).not.toBeNull();
+        return modal!;
+      }),
+    );
   };
   type Dialog = Awaited<ReturnType<typeof openDialog>>;
 
@@ -465,5 +473,123 @@ describe("page picker in the image dialog (#164)", () => {
 
     expect((await getExported()).options.name).toBe("Drawing");
     await waitFor(() => expect(h.state.fileHandle?.name).toBe("Saved.svg"));
+  });
+
+  describe("several pages at once", () => {
+    /** replaces the pages' images, which jsdom never loads for a PNG */
+    const setPageElements = (
+      elementsByPage: Record<string, DrawingPage["elements"]>,
+    ) =>
+      act(() => h.app.setPageElements(new Map(Object.entries(elementsByPage))));
+    const shape = (id: string) => API.createElement({ type: "rectangle", id });
+
+    const getZip = async () => {
+      const { blob, options } = await getExported();
+      const buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as ArrayBuffer);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsArrayBuffer(blob);
+      });
+      return { files: unzipSync(new Uint8Array(buffer)), options };
+    };
+
+    it("exports every page to SVG in one zip", async () => {
+      await setup();
+      API.setAppState({ exportEmbedScene: true });
+      const dialog = await openDialog();
+
+      pickMode(dialog, "All pages");
+      fireEvent.click(exportButton(dialog, "SVG"));
+
+      const { files, options } = await getZip();
+      expect(options.name).toBe("Drawing - Pages");
+      expect(options.extension).toBe("zip");
+      expect(Object.keys(files)).toEqual([
+        "1. First.excalidraw.svg",
+        "2. Second.excalidraw.svg",
+        "3. Third_ a_b.excalidraw.svg",
+      ]);
+      const contents = await Promise.all(
+        Object.values(files).map(async (file) => {
+          const svg = strFromU8(file);
+          const { elements } = await loadEmbedded(svg);
+          return [/fill="(#\d{6})"/.exec(svg)?.[1], elements.map((e) => e.id)];
+        }),
+      );
+      expect(contents).toEqual([
+        ["#111111", ["el-1"]],
+        ["#222222", ["el-2"]],
+        ["#333333", ["el-3"]],
+      ]);
+    });
+
+    it("exports only the ticked pages to PNG", async () => {
+      await setup();
+      setPageElements({ p1: [shape("a")], p3: [shape("c")] });
+      const dialog = await openDialog();
+
+      pickMode(dialog, "Selected pages");
+      tick(dialog, "2. Second");
+      tick(dialog, "3. Third: a/b");
+      tick(dialog, "1. First");
+      fireEvent.click(exportButton(dialog, "PNG"));
+
+      const { files } = await getZip();
+      expect(Object.keys(files)).toEqual(["1. First.png", "3. Third_ a_b.png"]);
+    });
+
+    it("leaves out empty pages and says so", async () => {
+      await setup();
+      setPageElements({ p1: [] });
+      const dialog = await openDialog();
+
+      pickMode(dialog, "All pages");
+      fireEvent.click(exportButton(dialog, "SVG"));
+
+      const { files } = await getZip();
+      expect(Object.keys(files)).toEqual([
+        "2. Second.svg",
+        "3. Third_ a_b.svg",
+      ]);
+      await waitFor(() =>
+        expect(h.state.toast?.message).toContain("Empty pages left out: 1"),
+      );
+    });
+
+    it("saves nothing if every page is empty", async () => {
+      await setup();
+      setPageElements({ p1: [], p2: [], p3: [] });
+      const dialog = await openDialog();
+
+      pickMode(dialog, "All pages");
+      fireEvent.click(exportButton(dialog, "SVG"));
+
+      await waitFor(() =>
+        expect(h.state.errorMessage).toBe("Cannot export empty canvas."),
+      );
+      expect(fileSave).not.toHaveBeenCalled();
+    });
+
+    it("exports whole pages even if something is selected", async () => {
+      await setup();
+      setPageElements({ p2: [shape("picked"), shape("other")] });
+      API.setAppState({
+        selectedElementIds: { picked: true },
+        exportEmbedScene: true,
+      });
+      const dialog = await openDialog();
+
+      pickMode(dialog, "All pages");
+      expect(dialog.queryByText("Only selected")).toBeNull();
+      fireEvent.click(exportButton(dialog, "SVG"));
+
+      const { files } = await getZip();
+      const svg = strFromU8(files["2. Second.excalidraw.svg"]);
+      expect((await loadEmbedded(svg)).elements.map((e) => e.id)).toEqual([
+        "picked",
+        "other",
+      ]);
+    });
   });
 });

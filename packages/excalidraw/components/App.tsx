@@ -396,6 +396,7 @@ import {
   getDuplicatePageName,
   getNextDefaultPageName,
   getPageFolder,
+  getPageFileName,
   getPagesExportName,
   getPagePosition,
   getPageSettings,
@@ -417,7 +418,12 @@ import {
   type ParsedDataTransferFile,
 } from "../clipboard";
 
-import { exportCanvas, loadFromBlob } from "../data";
+import {
+  exportCanvas,
+  exportPageImagesAsZip,
+  loadFromBlob,
+  prepareElementsForExport,
+} from "../data";
 import Library, { distributeLibraryItemsOnSquareGrid } from "../data/library";
 import { restoreAppState, restoreElements } from "../data/restore";
 import { getCenter, getDistance } from "../gesture";
@@ -733,6 +739,13 @@ const MAX_EMBEDDABLE_VIEWPORT_SCALE = 4;
 /** how long after the last pan/zoom we animate the rubberband back into the
  * scroll constraints box */
 const SCROLL_CONSTRAINTS_SNAP_BACK_DELAY = 200;
+
+type ImageExportResult = {
+  success?: boolean;
+  canceled?: boolean;
+  /** how many empty pages were left out (#164) */
+  skipped?: number;
+};
 
 const getPageActivationAppState = (settings: DrawingPage["settings"]) => ({
   ...settings,
@@ -3764,7 +3777,7 @@ class App extends React.Component<AppProps, AppState> {
       /** the page `elements` are from, if it's one of several (#164) */
       page?: DrawingPage;
     },
-  ) => {
+  ): Promise<ImageExportResult> => {
     trackEvent("export", type, "ui");
     const { page } = opts;
     const appState = page ? { ...this.state, ...page.settings } : this.state;
@@ -3797,14 +3810,65 @@ class App extends React.Component<AppProps, AppState> {
 
       return { success: true };
     } catch (error: any) {
-      if (error?.name === "AbortError") {
-        return { canceled: true };
-      }
+      return this.handleImageExportError(error);
+    }
+  };
 
-      // Handle non-abort actual errors
-      console.error(error);
-      this.setState({ errorMessage: error.message });
-      return { success: false };
+  private handleImageExportError = (error: any): ImageExportResult => {
+    if (error?.name === "AbortError") {
+      return { canceled: true };
+    }
+
+    // Handle non-abort actual errors
+    console.error(error);
+    this.setState({ errorMessage: error.message });
+    return { success: false };
+  };
+
+  /**
+   * Exports several pages as one image each, in a zip file (#164). Pages with
+   * nothing visible on them are left out, and counted in `skipped`.
+   */
+  public onExportPageImages = async (
+    type: "png" | "svg",
+    pages: readonly DrawingPage[],
+  ): Promise<ImageExportResult> => {
+    trackEvent("export", type, "ui (pages)");
+    const images = pages.flatMap((page) => {
+      const appState = {
+        ...this.state,
+        ...page.settings,
+        openPageId: this.getOpenPageId(page.id),
+      };
+      const { exportedElements } = prepareElementsForExport(
+        page.elements,
+        appState,
+        false,
+      );
+      // numbered as in the page picker, which also keeps the names unique
+      const number = this.getPageIds().indexOf(page.id) + 1;
+      return exportedElements.length
+        ? {
+            name: `${number}. ${getPageFileName(page)}`,
+            elements: exportedElements,
+            appState,
+          }
+        : [];
+    });
+
+    try {
+      if (!images.length) {
+        throw new Error(t("alerts.cannotExportEmptyCanvas"));
+      }
+      await exportPageImagesAsZip(
+        type,
+        images,
+        this.files,
+        getPagesExportName(this.getName(), pages),
+      );
+      return { success: true, skipped: pages.length - images.length };
+    } catch (error: any) {
+      return this.handleImageExportError(error);
     }
   };
 

@@ -340,6 +340,10 @@ export const getPagesToExport = (
   return pagesToExport;
 };
 
+/** The page's name without characters that aren't allowed in file names. */
+export const getPageFileName = (page: DrawingPage) =>
+  getPageLabel(page).replace(/[\\/:*?"<>|]/g, "_");
+
 /**
  * File name (without extension) for exporting only some of the pages (#164).
  * Differs from the drawing's own name, so saving it doesn't suggest
@@ -351,8 +355,7 @@ export const getPagesExportName = (
 ): string => {
   const suffix =
     pagesToExport.length === 1
-      ? // characters that aren't allowed in file names
-        getPageLabel(pagesToExport[0]).replace(/[\\/:*?"<>|]/g, "_")
+      ? getPageFileName(pagesToExport[0])
       : t("labels.pages");
   return `${drawingName} - ${suffix}`;
 };

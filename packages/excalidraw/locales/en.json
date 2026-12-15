@@ -599,7 +599,9 @@
     "all": "All",
     "allLabel": "All pages",
     "selected": "Selected",
-    "selectedLabel": "Selected pages"
+    "selectedLabel": "Selected pages",
+    "zipHint": "Saves one image per page, together in a zip file. The preview shows the first page.",
+    "emptyPagesSkipped": "Images exported. Empty pages left out: {{count}}"
   },
   "exportDialog": {
     "disk_title": "Save to disk",

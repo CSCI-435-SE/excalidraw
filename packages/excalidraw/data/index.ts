@@ -32,7 +32,7 @@ import { getSelectedElements, isSomeElementSelected } from "../scene";
 import { exportToCanvas, exportToSvg } from "../scene/export";
 import { getLocallyVisibleElements } from "../scene/visibility";
 
-import { canvasToBlob } from "./blob";
+import { blobToArrayBuffer, canvasToBlob } from "./blob";
 import { fileSave } from "./filesystem";
 import { serializeAsJSON } from "./json";
 
@@ -115,8 +115,14 @@ export const prepareElementsForExport = (
   };
 };
 
-export const exportCanvas = async (
-  type: Omit<ExportType, "backend">,
+type ImageExportOpts = {
+  exportBackground: boolean;
+  exportPadding?: number;
+  viewBackgroundColor: string;
+  exportingFrame: NonDeleted<ExcalidrawFrameLikeElement> | null;
+};
+
+const renderToSvg = (
   elements: ExportedElements,
   appState: AppState,
   files: BinaryFiles,
@@ -124,101 +130,126 @@ export const exportCanvas = async (
     exportBackground,
     exportPadding = DEFAULT_EXPORT_PADDING,
     viewBackgroundColor,
-    name = appState.name || DEFAULT_FILENAME,
-    fileHandle = null,
-    exportingFrame = null,
-  }: {
-    exportBackground: boolean;
-    exportPadding?: number;
-    viewBackgroundColor: string;
-    /** filename, if applicable */
-    name?: string;
-    fileHandle?: FileSystemFileHandle | null;
-    exportingFrame: NonDeleted<ExcalidrawFrameLikeElement> | null;
-  },
-) => {
-  if (elements.length === 0) {
-    throw new Error(t("alerts.cannotExportEmptyCanvas"));
-  }
-  if (type === "svg" || type === "clipboard-svg") {
-    const svgPromise = exportToSvg(
-      elements,
-      {
-        exportBackground,
-        exportWithDarkMode: appState.exportWithDarkMode,
-        viewBackgroundColor,
-        exportPadding,
-        exportScale: appState.exportScale,
-        exportEmbedScene: appState.exportEmbedScene && type === "svg",
-        // drawn in this client's layer order (#82)
-        collaboratorLayeringEnabled: appState.collaboratorLayeringEnabled,
-        collaboratorLayerOrder: appState.collaboratorLayerOrder,
-        collaboratorDirectory: appState.collaboratorDirectory,
-        collaborators: appState.collaborators,
-        // co-owned elements follow their highest visible owner (#84)
-        hiddenCollaboratorIds: appState.hiddenCollaboratorIds,
-      },
-      files,
-      { exportingFrame },
-    );
+    exportingFrame,
+  }: ImageExportOpts,
+  exportEmbedScene: boolean,
+) =>
+  exportToSvg(
+    elements,
+    {
+      exportBackground,
+      exportWithDarkMode: appState.exportWithDarkMode,
+      viewBackgroundColor,
+      exportPadding,
+      exportScale: appState.exportScale,
+      exportEmbedScene,
+      // drawn in this client's layer order (#82)
+      collaboratorLayeringEnabled: appState.collaboratorLayeringEnabled,
+      collaboratorLayerOrder: appState.collaboratorLayerOrder,
+      collaboratorDirectory: appState.collaboratorDirectory,
+      collaborators: appState.collaborators,
+      // co-owned elements follow their highest visible owner (#84)
+      hiddenCollaboratorIds: appState.hiddenCollaboratorIds,
+    },
+    files,
+    { exportingFrame },
+  );
 
-    if (type === "svg") {
-      return await fileSave(
-        svgPromise.then((svg) => {
-          // adding SVG preamble so that older software parse the SVG file
-          // properly
-          return new Blob([SVG_DOCUMENT_PREAMBLE + svg.outerHTML], {
-            type: MIME_TYPES.svg,
-          });
-        }),
-        {
-          description: "Export to SVG",
-          name,
-          extension: appState.exportEmbedScene ? "excalidraw.svg" : "svg",
-          mimeTypes: [IMAGE_MIME_TYPES.svg],
-          fileHandle,
-        },
-      );
-    } else if (type === "clipboard-svg") {
-      const svg = await svgPromise.then((svg) => svg.outerHTML);
-      try {
-        await copyTextToSystemClipboard(svg);
-      } catch (e) {
-        throw new Error(t("errors.copyToSystemClipboardFailed"));
-      }
-      return;
-    }
-  }
-
-  const tempCanvas = exportToCanvas(elements, appState, files, {
+const renderToCanvas = (
+  elements: ExportedElements,
+  appState: AppState,
+  files: BinaryFiles,
+  {
+    exportBackground,
+    exportPadding = DEFAULT_EXPORT_PADDING,
+    viewBackgroundColor,
+    exportingFrame,
+  }: ImageExportOpts,
+) =>
+  exportToCanvas(elements, appState, files, {
     exportBackground,
     viewBackgroundColor,
     exportPadding,
     exportingFrame,
   });
 
-  if (type === "png") {
-    let blob = canvasToBlob(tempCanvas);
-
-    if (appState.exportEmbedScene) {
-      blob = blob.then((blob) =>
-        import("./image").then(({ encodePngMetadata }) =>
-          encodePngMetadata({
-            blob,
-            metadata: serializeAsJSON(elements, appState, files, "local"),
-          }),
-        ),
-      );
-    }
-
-    return await fileSave(blob, {
-      description: "Export to PNG",
-      name,
-      extension: appState.exportEmbedScene ? "excalidraw.png" : "png",
-      mimeTypes: [IMAGE_MIME_TYPES.png],
-      fileHandle,
+/** The contents of an exported image file. */
+const renderToImageBlob = async (
+  type: "png" | "svg",
+  elements: ExportedElements,
+  appState: AppState,
+  files: BinaryFiles,
+  opts: ImageExportOpts,
+): Promise<Blob> => {
+  if (type === "svg") {
+    const svg = await renderToSvg(
+      elements,
+      appState,
+      files,
+      opts,
+      appState.exportEmbedScene,
+    );
+    // adding SVG preamble so that older software parse the SVG file
+    // properly
+    return new Blob([SVG_DOCUMENT_PREAMBLE + svg.outerHTML], {
+      type: MIME_TYPES.svg,
     });
+  }
+
+  const blob = await canvasToBlob(
+    renderToCanvas(elements, appState, files, opts),
+  );
+  if (!appState.exportEmbedScene) {
+    return blob;
+  }
+  const { encodePngMetadata } = await import("./image");
+  return encodePngMetadata({
+    blob,
+    metadata: serializeAsJSON(elements, appState, files, "local"),
+  });
+};
+
+const getImageExtension = (type: "png" | "svg", appState: AppState) =>
+  appState.exportEmbedScene ? (`excalidraw.${type}` as const) : type;
+
+export const exportCanvas = async (
+  type: Exclude<ExportType, "backend">,
+  elements: ExportedElements,
+  appState: AppState,
+  files: BinaryFiles,
+  {
+    name = appState.name || DEFAULT_FILENAME,
+    fileHandle = null,
+    ...opts
+  }: ImageExportOpts & {
+    /** filename, if applicable */
+    name?: string;
+    fileHandle?: FileSystemFileHandle | null;
+  },
+) => {
+  if (elements.length === 0) {
+    throw new Error(t("alerts.cannotExportEmptyCanvas"));
+  }
+  if (type === "svg" || type === "png") {
+    return await fileSave(
+      renderToImageBlob(type, elements, appState, files, opts),
+      {
+        description: type === "svg" ? "Export to SVG" : "Export to PNG",
+        name,
+        extension: getImageExtension(type, appState),
+        mimeTypes: [IMAGE_MIME_TYPES[type]],
+        fileHandle,
+      },
+    );
+  } else if (type === "clipboard-svg") {
+    const svg = await renderToSvg(elements, appState, files, opts, false);
+    try {
+      await copyTextToSystemClipboard(svg.outerHTML);
+    } catch (e) {
+      throw new Error(t("errors.copyToSystemClipboardFailed"));
+    }
   } else if (type === "clipboard") {
+    const tempCanvas = renderToCanvas(elements, appState, files, opts);
     try {
       const blob = canvasToBlob(tempCanvas);
       await copyBlobToClipboardAsPng(blob);
@@ -243,4 +274,47 @@ export const exportCanvas = async (
     // shouldn't happen
     throw new Error("Unsupported export type");
   }
+};
+
+/** One image of a multi-page export (#164). */
+export type PageImage = {
+  /** without extension; must be unique within the export */
+  name: string;
+  elements: ExportedElements;
+  appState: AppState;
+};
+
+/** Saves one image per page, together in a zip file (#164). */
+export const exportPageImagesAsZip = async (
+  type: "png" | "svg",
+  images: readonly PageImage[],
+  files: BinaryFiles,
+  name: string,
+) => {
+  const createZip = async () => {
+    const { zipSync } = await import("fflate");
+    const entries: Record<string, Uint8Array<ArrayBuffer>> = {};
+    // one at a time, as each canvas can take a lot of memory
+    for (const { name, elements, appState } of images) {
+      const blob = await renderToImageBlob(type, elements, appState, files, {
+        exportBackground: appState.exportBackground,
+        viewBackgroundColor: appState.viewBackgroundColor,
+        exportingFrame: null,
+      });
+      entries[`${name}.${getImageExtension(type, appState)}`] = new Uint8Array(
+        await blobToArrayBuffer(blob),
+      );
+    }
+    // PNGs are already compressed
+    const zip = zipSync(entries, { level: type === "png" ? 0 : 6 });
+    return new Blob([zip as Uint8Array<ArrayBuffer>], { type: MIME_TYPES.zip });
+  };
+
+  // not awaited, so that the save dialog opens while the click still counts
+  return fileSave(createZip(), {
+    description: "Zip file",
+    name,
+    extension: "zip",
+    mimeTypes: [MIME_TYPES.zip],
+  });
 };

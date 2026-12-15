@@ -1039,6 +1039,7 @@ export type AppClassProperties = {
   id: App["id"];
   onInsertElements: App["onInsertElements"];
   onExportImage: App["onExportImage"];
+  onExportPageImages: App["onExportPageImages"];
   lastViewportPosition: App["lastViewportPosition"];
   setViewport: App["setViewport"];
   addFiles: App["addFiles"];

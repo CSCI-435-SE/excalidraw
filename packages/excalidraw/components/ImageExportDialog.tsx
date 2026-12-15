@@ -82,6 +82,7 @@ const ImageExportModal = ({
   exportWithDarkMode,
   setToast,
 }: ImageExportModalProps) => {
+  const app = useApp();
   const [pageSelection, setPageSelection] = useState<PageExportSelection>({
     mode: "current",
     pageIds: [activePageId],
@@ -91,8 +92,8 @@ const ImageExportModal = ({
     pagesSnapshot,
     activePageId,
   );
-  // shortcut: images export one page at a time, until #164's zip export
-  const canExport = pageIds.length === 1;
+  const isMultiPageExport = pageIds.length > 1;
+  // the page shown in the preview: the first one when exporting several
   const page =
     pagesSnapshot.find((page) => page.id === pageIds[0]) ??
     pagesSnapshot.find((page) => page.id === activePageId)!;
@@ -115,10 +116,9 @@ const ImageExportModal = ({
   // single-page drawings export under the drawing's own name
   const exportedPage = pagesSnapshot.length > 1 ? page : undefined;
 
-  const hasSelection = isSomeElementSelected(
-    elementsSnapshot,
-    appStateSnapshot,
-  );
+  const hasSelection =
+    !isMultiPageExport &&
+    isSomeElementSelected(elementsSnapshot, appStateSnapshot);
 
   const [projectName, setProjectName] = useState(name);
   const [exportSelectionOnly, setExportSelectionOnly] = useState(hasSelection);
@@ -152,8 +152,29 @@ const ImageExportModal = ({
   const { exportedElements, exportingFrame } = prepareElementsForExport(
     elementsSnapshot,
     appStateSnapshot,
-    exportSelectionOnly,
+    exportSelectionOnly && hasSelection,
   );
+
+  const exportToFile = async (type: "png" | "svg") => {
+    const res = isMultiPageExport
+      ? await app.onExportPageImages(
+          type,
+          pagesSnapshot.filter((page) => pageIds.includes(page.id)),
+        )
+      : await onExportImage(type, exportedElements, {
+          exportingFrame,
+          page: exportedPage,
+        });
+    if (!res.canceled) {
+      setToast({
+        message: res.skipped
+          ? t("exportPages.emptyPagesSkipped", { count: res.skipped })
+          : nativeFileSystemSupported
+          ? "Image exported successfully!"
+          : "Image download started!",
+      });
+    }
+  };
 
   useEffect(() => {
     const previewNode = previewRef.current;
@@ -261,12 +282,25 @@ const ImageExportModal = ({
       </div>
       <div className="ImageExportModal__settings">
         <h3>{t("imageExportDialog.header")}</h3>
-        <CustomFontsLicenseNotice elements={exportedElements} />
+        <CustomFontsLicenseNotice
+          elements={
+            isMultiPageExport
+              ? pagesSnapshot.flatMap((page) =>
+                  pageIds.includes(page.id) ? page.elements : [],
+                )
+              : exportedElements
+          }
+        />
         <PageExportSelect
           pages={pagesSnapshot}
           selection={pageSelection}
           onChange={setPageSelection}
         />
+        {isMultiPageExport && (
+          <p className="ImageExportModal__settings__hint">
+            {t("exportPages.zipHint")}
+          </p>
+        )}
         {hasSelection && (
           <ExportSetting
             label={t("imageExportDialog.label.onlySelected")}
@@ -354,24 +388,8 @@ const ImageExportModal = ({
           <FilledButton
             className="ImageExportModal__settings__buttons__button"
             label={t("imageExportDialog.title.exportToPng")}
-            disabled={!canExport}
-            onClick={async () => {
-              const res = await onExportImage(
-                EXPORT_IMAGE_TYPES.png,
-                exportedElements,
-                {
-                  exportingFrame,
-                  page: exportedPage,
-                },
-              );
-              if (res && !res.canceled) {
-                setToast({
-                  message: nativeFileSystemSupported
-                    ? "Image exported successfully!"
-                    : "Image download started!",
-                });
-              }
-            }}
+            disabled={!pageIds.length}
+            onClick={() => exportToFile(EXPORT_IMAGE_TYPES.png)}
             icon={downloadIcon}
           >
             {t("imageExportDialog.button.exportToPng")}
@@ -379,24 +397,8 @@ const ImageExportModal = ({
           <FilledButton
             className="ImageExportModal__settings__buttons__button"
             label={t("imageExportDialog.title.exportToSvg")}
-            disabled={!canExport}
-            onClick={async () => {
-              const res = await onExportImage(
-                EXPORT_IMAGE_TYPES.svg,
-                exportedElements,
-                {
-                  exportingFrame,
-                  page: exportedPage,
-                },
-              );
-              if (res && !res.canceled) {
-                setToast({
-                  message: nativeFileSystemSupported
-                    ? "Image exported successfully!"
-                    : "Image download started!",
-                });
-              }
-            }}
+            disabled={!pageIds.length}
+            onClick={() => exportToFile(EXPORT_IMAGE_TYPES.svg)}
             icon={downloadIcon}
           >
             {t("imageExportDialog.button.exportToSvg")}
@@ -406,7 +408,7 @@ const ImageExportModal = ({
               className="ImageExportModal__settings__buttons__button"
               label={t("imageExportDialog.title.copyPngToClipboard")}
               status={copyStatus}
-              disabled={!canExport}
+              disabled={pageIds.length !== 1}
               onClick={async () => {
                 await onExportImage(
                   EXPORT_IMAGE_TYPES.clipboard,
