@@ -12,6 +12,7 @@ import { getDefaultAppState } from "../appState";
 import { t } from "../i18n";
 
 import { getClientColor } from "../clients";
+import { PAGE_TRANSFER_TARGET_ATTRIBUTE } from "../pageTransfer";
 
 import { Avatar } from "./Avatar";
 import ConfirmDialog from "./ConfirmDialog";
@@ -237,6 +238,7 @@ const PageTab = ({
   className?: string;
   buttonProps?: React.ButtonHTMLAttributes<HTMLButtonElement> & {
     "data-folder-selected"?: boolean;
+    "data-page-id"?: string;
   };
   children: React.ReactNode;
 }) => {
@@ -555,10 +557,15 @@ export const Pages = ({
         }}
         className={clsx(getDragClassNames(ref), {
           "page-navigation__item--folder-selected": isFolderSelected,
+          // canvas elements are being dragged onto this tab (#163)
+          "page-navigation__item--transfer-target":
+            appState.pageTransferTargetId === page.id,
         })}
         buttonProps={{
           ...getDragProps(ref),
           "data-folder-selected": isFolderSelected || undefined,
+          // drop target for moving canvas elements to this page (#163)
+          [PAGE_TRANSFER_TARGET_ATTRIBUTE]: page.id,
         }}
       >
         {content}

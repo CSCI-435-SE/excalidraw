@@ -95,6 +95,7 @@ exports[`exportToSvg > with default arguments 1`] = `
     "y": 0,
   },
   "pageClearingSelection": null,
+  "pageTransferTargetId": null,
   "penDetected": false,
   "penMode": false,
   "pendingPathTarget": null,

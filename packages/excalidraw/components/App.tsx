@@ -243,6 +243,8 @@ import {
   isLineElement,
   isSimpleArrow,
   StoreDelta,
+  ElementsDelta,
+  AppStateDelta,
   type ApplyToOptions,
   positionElementsOnGrid,
   calculateFixedPointForNonElbowArrowBinding,
@@ -281,6 +283,7 @@ import type { GlobalPoint, LocalPoint, Radians } from "@excalidraw/math";
 
 import type {
   ExcalidrawElement,
+  OrderedExcalidrawElement,
   ExcalidrawFreeDrawElement,
   ExcalidrawGenericElement,
   ExcalidrawLinearElement,
@@ -514,6 +517,12 @@ import { PathPlaybackController } from "../pathPlayback";
 import { getShortcutKey } from "../shortcut";
 import { tryParseSpreadsheet } from "../charts";
 import { AnimationController } from "../renderer/animation";
+
+import {
+  addTransferredElementsToPage,
+  computePageTransfer,
+  getPageTransferTargetAt,
+} from "../pageTransfer";
 
 import ConvertElementTypePopup, {
   getConversionTypeFromElements,
@@ -959,6 +968,7 @@ class App extends React.Component<AppProps, AppState> {
       getActivePageId: this.getActivePageId,
       setPageElements: this.setPageElements,
       selectPage: this.selectPage,
+      moveElementsToPage: this.moveElementsToPage,
       applySharedPages: this.applySharedPages,
       resetPages: this.resetPages,
       setViewport: this.setViewport,
@@ -3305,6 +3315,172 @@ class App extends React.Component<AppProps, AppState> {
     });
   };
 
+  /**
+   * Moves elements from the open page to another page (#163). Groups, frame
+   * children, bound text and motion-path targets travel along. The move is
+   * two separate undoable edits: undo on the source page brings the elements
+   * back there, and undo on the destination page removes the copies.
+   *
+   * @returns whether anything was moved
+   */
+  public moveElementsToPage = (
+    elementIds: readonly ExcalidrawElement["id"][],
+    targetPageId: string,
+  ): boolean => {
+    if (
+      this.state.viewModeEnabled ||
+      targetPageId === this.activePageId ||
+      !elementIds.length
+    ) {
+      return false;
+    }
+    const target = this.pages.find((page) => page.id === targetPageId);
+    if (!target) {
+      return false;
+    }
+
+    const { toMove, nextSourceElements } = computePageTransfer(
+      this.scene.getElementsIncludingDeleted(),
+      elementIds,
+    );
+    if (!toMove.length) {
+      return false;
+    }
+
+    // destination: fresh copies on top of the (closed) target page
+    const { nextTargetElements } = addTransferredElementsToPage(
+      toMove,
+      target.elements,
+      this.props.isCollaborating
+        ? ({ duplicateElement }) => ({
+            customData: {
+              ...duplicateElement.customData,
+              [PAGE_ID_KEY]: targetPageId,
+            },
+          })
+        : undefined,
+    );
+    this.pages = this.pages.map((page) =>
+      page.id === targetPageId
+        ? { ...page, elements: nextTargetElements }
+        : page,
+    );
+    this.history.recordForPage(
+      targetPageId,
+      StoreDelta.create(
+        ElementsDelta.calculate(
+          arrayToMap(target.elements as OrderedExcalidrawElement[]),
+          arrayToMap(nextTargetElements as OrderedExcalidrawElement[]),
+        ),
+        AppStateDelta.empty(),
+      ),
+    );
+
+    // source: tombstone the moved elements as one undoable step
+    this.updateScene({
+      elements: nextSourceElements,
+      appState: {
+        selectedElementIds: {},
+        selectedGroupIds: {},
+        editingGroupId: null,
+      },
+      captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+    });
+    return true;
+  };
+
+  /** whether the elements being dragged may be dropped on a page tab (#163) */
+  private canDropDraggedElementsOnPage(pointerDownState: PointerDownState) {
+    return (
+      !this.state.viewModeEnabled &&
+      this.state.pageClearingSelection === null &&
+      this.state.activeTool.type === "selection" &&
+      !pointerDownState.hit.hasBeenDuplicated &&
+      !pointerDownState.boxSelection.hasOccurred &&
+      !pointerDownState.resize.isResizing &&
+      !this.state.editingTextElement &&
+      !this.state.editingFrame &&
+      !this.state.motionPathEditor &&
+      !this.state.selectedLinearElement?.isEditing
+    );
+  }
+
+  /** the other page whose tab is under the pointer, if any (#163) */
+  private getDropPageAt(
+    event: { clientX: number; clientY: number },
+    pointerDownState: PointerDownState,
+  ): string | null {
+    if (!this.canDropDraggedElementsOnPage(pointerDownState)) {
+      return null;
+    }
+    const pageId = getPageTransferTargetAt(event.clientX, event.clientY);
+    return pageId &&
+      pageId !== this.activePageId &&
+      this.pages.some((page) => page.id === pageId)
+      ? pageId
+      : null;
+  }
+
+  /** highlights the page tab the selection is dragged over (#163) */
+  private updatePageTransferTarget(
+    event: PointerEvent,
+    pointerDownState: PointerDownState,
+  ) {
+    const pageId = this.getDropPageAt(event, pointerDownState);
+    if (pageId !== this.state.pageTransferTargetId) {
+      this.setState({ pageTransferTargetId: pageId });
+    }
+  }
+
+  /**
+   * On pointer up after dragging the selection onto another page's tab: puts
+   * the dragged elements back where the drag started, then moves them to that
+   * page (#163).
+   *
+   * @returns whether the elements were moved
+   */
+  private maybeDropDraggedElementsOnPage(
+    event: PointerEvent,
+    pointerDownState: PointerDownState,
+  ): boolean {
+    if (this.state.pageTransferTargetId !== null) {
+      this.setState({ pageTransferTargetId: null });
+    }
+    if (
+      !pointerDownState.drag.hasOccurred ||
+      !this.state.selectedElementsAreBeingDragged
+    ) {
+      return false;
+    }
+    const targetPageId = this.getDropPageAt(event, pointerDownState);
+    if (!targetPageId) {
+      return false;
+    }
+
+    // undo the drag itself, so the source page only records the move (and
+    // its undo restores the elements where they were); arrows bound to the
+    // dragged elements are restored too
+    const originals = pointerDownState.originalElements;
+    this.scene.replaceAllElements(
+      this.scene.getElementsIncludingDeleted().map((element) => {
+        const original = originals.get(element.id);
+        return original && original.version !== element.version
+          ? newElementWith(
+              deepCopyElement(original),
+              // newer than anything the drag may have broadcast
+              { version: element.version + 1 },
+              true,
+            )
+          : element;
+      }),
+    );
+
+    return this.moveElementsToPage(
+      Object.keys(this.state.selectedElementIds),
+      targetPageId,
+    );
+  }
+
   /** Applies a new page order/folder layout; scene and history are untouched. */
   private applyPageTree = (tree: PageTree) => {
     this.pages = orderPages(this.pages, tree);
@@ -5150,12 +5326,19 @@ class App extends React.Component<AppProps, AppState> {
             )
           : data.elements
       ) as readonly ExcalidrawElement[];
+      // copied on another page: paste in place so the elements keep their
+      // position (#163)
+      const isCrossPagePaste =
+        !!data.sourcePageId && data.sourcePageId !== this.activePageId;
       // TODO: remove formatting from elements if isPlainPaste
       this.addElementsFromPasteOrLibrary({
         elements,
         files: data.files || null,
-        position:
-          this.editorInterface.formFactor === "desktop" ? "cursor" : "center",
+        position: isCrossPagePaste
+          ? "original"
+          : this.editorInterface.formFactor === "desktop"
+          ? "cursor"
+          : "center",
         retainSeed: isPlainPaste,
         preserveFrameChildrenOrder: true,
       });
@@ -5298,7 +5481,12 @@ class App extends React.Component<AppProps, AppState> {
   addElementsFromPasteOrLibrary = (opts: {
     elements: readonly ExcalidrawElement[];
     files: BinaryFiles | null;
-    position: { clientX: number; clientY: number } | "cursor" | "center";
+    /** "original" keeps the elements' own scene coordinates (#163) */
+    position:
+      | { clientX: number; clientY: number }
+      | "cursor"
+      | "center"
+      | "original";
     retainSeed?: boolean;
     fit?: SetViewportOptions["fit"];
     preserveFrameChildrenOrder?: boolean;
@@ -5307,6 +5495,7 @@ class App extends React.Component<AppProps, AppState> {
       deleteInvisibleElements: true,
     });
     const [minX, minY, maxX, maxY] = getCommonBounds(elements);
+    const keepPosition = opts.position === "original";
 
     const elementsCenterX = distance(minX, maxX) / 2;
     const elementsCenterY = distance(minY, maxY) / 2;
@@ -5332,7 +5521,9 @@ class App extends React.Component<AppProps, AppState> {
     const dx = x - elementsCenterX;
     const dy = y - elementsCenterY;
 
-    const [gridX, gridY] = getGridPoint(dx, dy, this.getEffectiveGridSize());
+    const [gridX, gridY] = keepPosition
+      ? [minX, minY]
+      : getGridPoint(dx, dy, this.getEffectiveGridSize());
 
     const { duplicatedElements } = duplicateElements({
       type: "everything",
@@ -5361,7 +5552,10 @@ class App extends React.Component<AppProps, AppState> {
 
     syncMovedIndices(nextElements, arrayToMap(duplicatedElements));
 
-    const topLayerFrame = this.getTopLayerFrameAtSceneCoords({ x, y });
+    // pasting in place keeps the copied frame membership as is
+    const topLayerFrame = keepPosition
+      ? null
+      : this.getTopLayerFrameAtSceneCoords({ x, y });
 
     if (topLayerFrame) {
       const eligibleElements = filterElementsEligibleAsFrameChildren(
@@ -12677,6 +12871,8 @@ class App extends React.Component<AppProps, AppState> {
             selectionElement: null,
           });
 
+          this.updatePageTransferTarget(event, pointerDownState);
+
           // We duplicate the selected element if alt is pressed on pointer move
           if (event.altKey && !pointerDownState.hit.hasBeenDuplicated) {
             // Move the currently selected elements to the top of the z index stack, and
@@ -13104,6 +13300,31 @@ class App extends React.Component<AppProps, AppState> {
     return false;
   }
 
+  /** ends a pointer gesture: drops its window listeners */
+  private removePointerDownListeners(pointerDownState: PointerDownState) {
+    this.missingPointerEventCleanupEmitter.clear();
+    if (this.activePointerDownState === pointerDownState) {
+      this.activePointerDownState = null;
+    }
+
+    window.removeEventListener(
+      EVENT.POINTER_MOVE,
+      pointerDownState.eventListeners.onMove!,
+    );
+    window.removeEventListener(
+      EVENT.POINTER_UP,
+      pointerDownState.eventListeners.onUp!,
+    );
+    window.removeEventListener(
+      EVENT.KEYDOWN,
+      pointerDownState.eventListeners.onKeyDown!,
+    );
+    window.removeEventListener(
+      EVENT.KEYUP,
+      pointerDownState.eventListeners.onKeyUp!,
+    );
+  }
+
   private onPointerUpFromPointerDownHandler(
     pointerDownState: PointerDownState,
   ): (event: PointerEvent) => void {
@@ -13154,6 +13375,22 @@ class App extends React.Component<AppProps, AppState> {
       SnapCache.setVisibleGaps(null);
 
       this.savePointer(childEvent.clientX, childEvent.clientY, "up");
+
+      // dropped the dragged selection on another page's tab (#163)
+      if (this.maybeDropDraggedElementsOnPage(childEvent, pointerDownState)) {
+        this.setState({
+          selectedElementsAreBeingDragged: false,
+          activeLockedId: null,
+        });
+        this.removePointerDownListeners(pointerDownState);
+        this.props?.onPointerUp?.(activeTool, pointerDownState);
+        this.onPointerUpEmitter.trigger(
+          this.state.activeTool,
+          pointerDownState,
+          childEvent,
+        );
+        return;
+      }
 
       // if current elements are still selected
       // and the pointer is just over a locked element
@@ -13333,27 +13570,7 @@ class App extends React.Component<AppProps, AppState> {
         }
       }
 
-      this.missingPointerEventCleanupEmitter.clear();
-      if (this.activePointerDownState === pointerDownState) {
-        this.activePointerDownState = null;
-      }
-
-      window.removeEventListener(
-        EVENT.POINTER_MOVE,
-        pointerDownState.eventListeners.onMove!,
-      );
-      window.removeEventListener(
-        EVENT.POINTER_UP,
-        pointerDownState.eventListeners.onUp!,
-      );
-      window.removeEventListener(
-        EVENT.KEYDOWN,
-        pointerDownState.eventListeners.onKeyDown!,
-      );
-      window.removeEventListener(
-        EVENT.KEYUP,
-        pointerDownState.eventListeners.onKeyUp!,
-      );
+      this.removePointerDownListeners(pointerDownState);
 
       this.props?.onPointerUp?.(activeTool, pointerDownState);
       this.onPointerUpEmitter.trigger(

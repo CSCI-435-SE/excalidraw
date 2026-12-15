@@ -538,6 +538,11 @@ export interface AppState {
    */
   pageClearingSelection: readonly string[] | null;
   /**
+   * The page whose tab the selected elements are being dragged over, to move
+   * them there on drop (#163). `null` when not over a tab.
+   */
+  pageTransferTargetId: string | null;
+  /**
    * Reflects user preference for whether the default sidebar should be docked.
    *
    * NOTE this is only a user preference and does not reflect the actual docked
@@ -1195,6 +1200,8 @@ export interface ExcalidrawImperativeAPI {
   setPageElements: InstanceType<typeof App>["setPageElements"];
   /** opens a page, e.g. to follow a collaborator to theirs (#167) */
   selectPage: InstanceType<typeof App>["selectPage"];
+  /** moves elements from the open page onto another page (#163) */
+  moveElementsToPage: InstanceType<typeof App>["moveElementsToPage"];
   /** makes the pages match a room's shared pages (#167) */
   applySharedPages: InstanceType<typeof App>["applySharedPages"];
   /** replaces every page with one blank page, e.g. on joining a room */
