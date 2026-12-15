@@ -448,6 +448,7 @@
     "localStorageQuotaExceeded": "Browser storage quota exceeded. Changes will not be saved."
   },
   "errors": {
+    "invalidPageExport": "Couldn't export: select at least one page that still exists.",
     "invalidPageRange": "Enter page numbers from 1 to {{count}}, like 2-4, 7",
     "invalidPagePosition": "Invalid position. Enter a whole number of 0 or more.",
     "unsupportedFileType": "Unsupported file type.",

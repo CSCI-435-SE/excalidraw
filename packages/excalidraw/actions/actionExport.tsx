@@ -20,12 +20,14 @@ import { resaveAsImageWithScene } from "../data/resave";
 import { getLocallyVisibleElements } from "../scene/visibility";
 
 import { t } from "../i18n";
+import { getPagesExportName, getPagesToExport } from "../pages";
 
 import "../components/ToolIcon.scss";
 
 import { register } from "./register";
 
 import type { JSONExportData } from "../data/json";
+import type { DrawingPage } from "../pages";
 
 import type {
   AppClassProperties,
@@ -192,13 +194,26 @@ function prepareDataForJSONExport(
   appState: AppState,
   files: BinaryFiles,
   app: AppClassProperties,
+  /** only export these pages (#164), all of them by default */
+  pagesToExport: readonly DrawingPage[] = app.getPagesForPersistence(),
 ): { abortController: AbortController; data: Promise<JSONExportData> } {
   const abortController = new AbortController();
   const signal = abortController.signal;
+  const activePageId = app.getActivePageId();
+  // the file opens on the active page, or on its first page if the active one
+  // isn't exported
+  const otherOpenPage = pagesToExport.some((page) => page.id === activePageId)
+    ? null
+    : pagesToExport[0];
   // saved files only contain what's visible on this client
-  const elements = getLocallyVisibleElements(allElements, appState);
+  const elements = otherOpenPage
+    ? getLocallyVisibleElements(otherOpenPage.elements, {
+        ...appState,
+        openPageId: appState.openPageId && otherOpenPage.id,
+      })
+    : getLocallyVisibleElements(allElements, appState);
   const dataPromise = new Promise<JSONExportData>(async (resolve) => {
-    const pages = app.getPagesForPersistence().map((page) => ({
+    const pages = pagesToExport.map((page) => ({
       ...page,
       // each page against itself, so the #167 safety net (elements tagged
       // for another page than the open one) doesn't empty inactive pages
@@ -209,8 +224,9 @@ function prepareDataForJSONExport(
     }));
     const persistedAppState = {
       ...appState,
+      ...otherOpenPage?.settings,
       pages,
-      activePageId: app.getActivePageId(),
+      activePageId: otherOpenPage?.id ?? activePageId,
     };
     try {
       if (app.props.onExport) {
@@ -344,7 +360,10 @@ export const actionSaveToActiveFile = register({
     event.key === KEYS.S && event[KEYS.CTRL_OR_CMD] && !event.shiftKey,
 });
 
-export const actionSaveFileToDisk = register({
+export const actionSaveFileToDisk = register<{
+  /** only save these pages (#164); all of them if omitted */
+  pageIds: readonly string[];
+} | null>({
   name: "saveFileToDisk",
   label: "exportDialog.disk_title",
   icon: ExportIcon,
@@ -354,12 +373,35 @@ export const actionSaveFileToDisk = register({
     if (onExportInProgress) {
       return false;
     }
+
+    const allPages = app.getPagesForPersistence();
+    let pagesToExport = allPages;
+    if (value) {
+      try {
+        pagesToExport = getPagesToExport(allPages, value.pageIds);
+      } catch (error: any) {
+        return {
+          captureUpdate: CaptureUpdateAction.NEVER,
+          appState: { ...appState, errorMessage: error.message },
+        };
+      }
+    }
+    const isPartialExport = pagesToExport.length < allPages.length;
+
     onExportInProgress = true;
 
     const { abortController, data: exportedDataPromise } =
-      prepareDataForJSONExport(elements, appState, app.files, app);
+      prepareDataForJSONExport(
+        elements,
+        appState,
+        app.files,
+        app,
+        pagesToExport,
+      );
 
-    const filename = app.getName();
+    const filename = isPartialExport
+      ? getPagesExportName(app.getName(), pagesToExport)
+      : app.getName();
 
     try {
       const { fileHandle: savedFileHandle } = await saveAsJSON({
@@ -367,6 +409,18 @@ export const actionSaveFileToDisk = register({
         filename,
         fileHandle: null,
       });
+
+      if (isPartialExport) {
+        // the drawing keeps its own file and name: otherwise the next save
+        // would write every page over the exported ones
+        return {
+          captureUpdate: CaptureUpdateAction.NEVER,
+          appState: {
+            openDialog: null,
+            toast: { message: t("toast.fileSaved"), duration: 3000 },
+          },
+        };
+      }
 
       return {
         captureUpdate: CaptureUpdateAction.NEVER,
