@@ -1,5 +1,11 @@
 import React from "react";
-import { act, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { vi } from "vitest";
 
 import { CaptureUpdateAction } from "@excalidraw/element";
@@ -88,6 +94,10 @@ const save = async (value?: { pageIds: string[] }) => {
   act(() => {
     h.app.actionManager.executeAction(actionSaveFileToDisk, "ui", value);
   });
+  return getSaved();
+};
+
+const getSaved = async () => {
   await waitFor(() => expect(h.state.toast).not.toBeNull());
   expect(fileSave).toHaveBeenCalledTimes(1);
   const [blob, options] = vi.mocked(fileSave).mock.calls[0];
@@ -195,5 +205,116 @@ describe("exporting chosen pages to .excalidraw (#164)", () => {
     act(() => h.setState({ errorMessage: null }));
     const { json } = await save({ pageIds: ["p1"] });
     expect(pageIdsOf(json)).toEqual(["p1"]);
+  });
+});
+
+describe("page picker in the save dialog (#164)", () => {
+  beforeEach(async () => {
+    unmountComponent();
+    localStorage.clear();
+    vi.mocked(fileSave).mockClear();
+  });
+
+  const openDialog = async () => {
+    API.setAppState({ openDialog: { name: "jsonExport" } });
+    return within(await screen.findByRole("dialog"));
+  };
+  type Dialog = Awaited<ReturnType<typeof openDialog>>;
+
+  const pickMode = (dialog: Dialog, name: string) =>
+    fireEvent.click(dialog.getByRole("radio", { name }));
+  const saveButton = (dialog: Dialog) =>
+    dialog.getByRole("button", { name: "Save to file" }) as HTMLButtonElement;
+  const checkedPages = (dialog: Dialog) =>
+    (dialog.getAllByRole("checkbox") as HTMLInputElement[])
+      .filter((checkbox) => checkbox.checked)
+      .map((checkbox) => checkbox.closest("label")!.textContent);
+
+  it("saves every page by default", async () => {
+    await setup();
+    const dialog = await openDialog();
+
+    fireEvent.click(saveButton(dialog));
+
+    expect(pageIdsOf((await getSaved()).json)).toEqual(["p1", "p2", "p3"]);
+  });
+
+  it("saves only the open page", async () => {
+    await setup();
+    const dialog = await openDialog();
+
+    pickMode(dialog, "Current page");
+    fireEvent.click(saveButton(dialog));
+
+    expect(pageIdsOf((await getSaved()).json)).toEqual(["p2"]);
+    expect(h.state.openDialog).toBeNull();
+  });
+
+  it("saves the ticked pages, starting from the open one", async () => {
+    await setup();
+    const dialog = await openDialog();
+
+    pickMode(dialog, "Selected pages");
+    expect(checkedPages(dialog)).toEqual(["2. Second"]);
+    fireEvent.click(dialog.getByRole("checkbox", { name: "3. Third: a/b" }));
+    fireEvent.click(dialog.getByRole("checkbox", { name: "1. First" }));
+    fireEvent.click(dialog.getByRole("checkbox", { name: "2. Second" }));
+    fireEvent.click(saveButton(dialog));
+
+    expect(pageIdsOf((await getSaved()).json)).toEqual(["p1", "p3"]);
+  });
+
+  it("selects a range of pages by number", async () => {
+    await setup();
+    const dialog = await openDialog();
+
+    pickMode(dialog, "Selected pages");
+    fireEvent.change(
+      dialog.getByRole("textbox", { name: "Select pages by number" }),
+      { target: { value: "2-3" } },
+    );
+    fireEvent.click(dialog.getByRole("button", { name: "Select" }));
+    expect(checkedPages(dialog)).toEqual(["2. Second", "3. Third: a/b"]);
+    fireEvent.click(saveButton(dialog));
+
+    expect(pageIdsOf((await getSaved()).json)).toEqual(["p2", "p3"]);
+  });
+
+  it("rejects an invalid range and keeps the selection", async () => {
+    await setup();
+    const dialog = await openDialog();
+
+    pickMode(dialog, "Selected pages");
+    fireEvent.change(
+      dialog.getByRole("textbox", { name: "Select pages by number" }),
+      { target: { value: "2-9" } },
+    );
+
+    expect(dialog.getByRole("alert").textContent).toContain("from 1 to 3");
+    expect(
+      (dialog.getByRole("button", { name: "Select" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(checkedPages(dialog)).toEqual(["2. Second"]);
+  });
+
+  it("can't save while no page is ticked", async () => {
+    await setup();
+    const dialog = await openDialog();
+
+    pickMode(dialog, "Selected pages");
+    fireEvent.click(dialog.getByRole("checkbox", { name: "2. Second" }));
+    expect(saveButton(dialog).disabled).toBe(true);
+
+    fireEvent.click(dialog.getByRole("checkbox", { name: "1. First" }));
+    expect(saveButton(dialog).disabled).toBe(false);
+  });
+
+  it("shows no picker for a single-page drawing", async () => {
+    await render(<Excalidraw />);
+    const dialog = await openDialog();
+
+    expect(dialog.queryByRole("radio")).toBeNull();
+    expect(saveButton(dialog).disabled).toBe(false);
   });
 });

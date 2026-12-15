@@ -592,6 +592,15 @@
     "title": "Saving",
     "defaultMessage": "Preparing to save..."
   },
+  "exportPages": {
+    "legend": "Pages to export",
+    "current": "Current",
+    "currentLabel": "Current page",
+    "all": "All",
+    "allLabel": "All pages",
+    "selected": "Selected",
+    "selectedLabel": "Selected pages"
+  },
   "exportDialog": {
     "disk_title": "Save to disk",
     "disk_details": "Export the scene data to a file from which you can import later.",

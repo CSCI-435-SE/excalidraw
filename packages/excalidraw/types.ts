@@ -1081,6 +1081,7 @@ export type AppClassProperties = {
 
   setAppState: App["setAppState"];
   getPageIds: App["getPageIds"];
+  getPages: App["getPages"];
   getPagesForPersistence: App["getPagesForPersistence"];
   getActivePageId: App["getActivePageId"];
   clearPages: App["clearPages"];

@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 
 import { getFrame } from "@excalidraw/common";
 
@@ -10,14 +10,17 @@ import { trackEvent } from "../analytics";
 import { nativeFileSystemSupported } from "../data/filesystem";
 import { t } from "../i18n";
 
+import { useApp } from "./App";
 import { Card } from "./Card";
 import { CustomFontsLicenseNotice } from "./CustomFontsLicenseNotice";
 import { Dialog } from "./Dialog";
 import { IconButton } from "./IconButton";
 import { exportToFileIcon, LinkIcon } from "./icons";
+import { getPageIdsToExport, PageExportSelect } from "./PageExportSelect";
 
 import "./ExportDialog.scss";
 
+import type { PageExportSelection } from "./PageExportSelect";
 import type { ActionManager } from "../actions/manager";
 
 import type { ExportOpts, BinaryFiles, UIAppState } from "../types";
@@ -47,9 +50,25 @@ const JSONExportModal = ({
   canvas: HTMLCanvasElement;
 }) => {
   const { onExportToBackend } = exportOpts;
+  const app = useApp();
+  const pages = app.getPages();
+  const activePageId = app.getActivePageId();
+  const [pageSelection, setPageSelection] = useState<PageExportSelection>({
+    mode: "all",
+    pageIds: [activePageId],
+  });
+  const pageIds = getPageIdsToExport(pageSelection, pages, activePageId);
   return (
     <div className="ExportDialog ExportDialog--json">
-      <CustomFontsLicenseNotice elements={elements} />
+      <CustomFontsLicenseNotice
+        // the link exports the open page, the file exports the picked pages
+        elements={[
+          ...elements,
+          ...pages.flatMap((page) =>
+            pageIds.includes(page.id) ? page.elements : [],
+          ),
+        ]}
+      />
       <div className="ExportDialog-cards">
         {exportOpts.saveFileToDisk && (
           <Card color="lime">
@@ -60,14 +79,22 @@ const JSONExportModal = ({
               {!nativeFileSystemSupported &&
                 actionManager.renderAction("changeProjectName")}
             </div>
+            <PageExportSelect
+              pages={pages}
+              selection={pageSelection}
+              onChange={setPageSelection}
+            />
             <IconButton
               className="Card-button"
               type="button"
               title={t("exportDialog.disk_button")}
               aria-label={t("exportDialog.disk_button")}
               showAriaLabel={true}
+              disabled={!pageIds.length}
               onClick={() => {
-                actionManager.executeAction(actionSaveFileToDisk, "ui");
+                actionManager.executeAction(actionSaveFileToDisk, "ui", {
+                  pageIds,
+                });
               }}
             />
           </Card>

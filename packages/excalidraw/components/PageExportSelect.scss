@@ -1,0 +1,56 @@
+.excalidraw {
+  .page-export-select {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.5rem;
+    box-sizing: border-box;
+    // fill the container without long page names widening it
+    width: 0;
+    min-width: 100%;
+    margin: 0.5rem 0 0;
+    padding: 0;
+    border: 0;
+
+    legend {
+      margin: 0 auto 0.5rem;
+      padding: 0;
+      font-weight: 600;
+    }
+
+    .page-range-select {
+      width: 100%;
+    }
+  }
+
+  .page-export-select__list {
+    box-sizing: border-box;
+    width: 100%;
+    max-height: 10rem;
+    padding: 0.25rem 0.5rem;
+    overflow-y: auto;
+    border: 1px solid var(--sidebar-border-color);
+    border-radius: var(--border-radius-md);
+  }
+
+  .page-export-select__page {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.25rem 0;
+    text-align: start;
+    cursor: pointer;
+
+    input {
+      flex-shrink: 0;
+      margin: 0;
+    }
+
+    span {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+}
