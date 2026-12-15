@@ -93,6 +93,7 @@ const ImageExportModal = ({
     activePageId,
   );
   const isMultiPageExport = pageIds.length > 1;
+  const [savePagesAs, setSavePagesAs] = useState<"zip" | "files">("zip");
   // the page shown in the preview: the first one when exporting several
   const page =
     pagesSnapshot.find((page) => page.id === pageIds[0]) ??
@@ -160,6 +161,7 @@ const ImageExportModal = ({
       ? await app.onExportPageImages(
           type,
           pagesSnapshot.filter((page) => pageIds.includes(page.id)),
+          savePagesAs,
         )
       : await onExportImage(type, exportedElements, {
           exportingFrame,
@@ -297,9 +299,32 @@ const ImageExportModal = ({
           onChange={setPageSelection}
         />
         {isMultiPageExport && (
-          <p className="ImageExportModal__settings__hint">
-            {t("exportPages.zipHint")}
-          </p>
+          <>
+            <ExportSetting label={t("exportPages.saveAs")} name="savePagesAs">
+              <RadioGroup
+                name="savePagesAs"
+                value={savePagesAs}
+                onChange={setSavePagesAs}
+                choices={[
+                  {
+                    value: "zip",
+                    label: t("exportPages.zip"),
+                    ariaLabel: t("exportPages.zip"),
+                  },
+                  {
+                    value: "files",
+                    label: t("exportPages.files"),
+                    ariaLabel: t("exportPages.files"),
+                  },
+                ]}
+              />
+            </ExportSetting>
+            <p className="ImageExportModal__settings__hint">
+              {savePagesAs === "zip"
+                ? t("exportPages.zipHint")
+                : t("exportPages.filesHint")}
+            </p>
+          </>
         )}
         {hasSelection && (
           <ExportSetting

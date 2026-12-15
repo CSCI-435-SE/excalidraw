@@ -13,7 +13,7 @@ import { CaptureUpdateAction } from "@excalidraw/element";
 
 import { actionSaveFileToDisk } from "../actions/actionExport";
 import { loadFromBlob } from "../data/blob";
-import { fileSave } from "../data/filesystem";
+import { downloadFile, fileSave } from "../data/filesystem";
 import { Excalidraw } from "../index";
 import { createPage } from "../pages";
 
@@ -26,6 +26,7 @@ import type { DrawingPage } from "../pages";
 vi.mock("../data/filesystem", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../data/filesystem")>()),
   fileSave: vi.fn(async () => ({ name: "Saved.excalidraw" })),
+  downloadFile: vi.fn(),
 }));
 
 const { h } = window;
@@ -590,6 +591,44 @@ describe("page picker in the image dialog (#164)", () => {
         "picked",
         "other",
       ]);
+    });
+
+    it("downloads separate files instead of a zip", async () => {
+      vi.mocked(downloadFile).mockClear();
+      await setup();
+      API.setAppState({ exportEmbedScene: true });
+      const dialog = await openDialog();
+
+      pickMode(dialog, "All pages");
+      pickMode(dialog, "Separate files");
+      fireEvent.click(exportButton(dialog, "SVG"));
+
+      await waitFor(() => expect(downloadFile).toHaveBeenCalledTimes(3));
+      const downloads = await Promise.all(
+        vi.mocked(downloadFile).mock.calls.map(async ([blob, fileName]) => {
+          const { elements } = await loadEmbedded(await readBlob(blob));
+          return [fileName, elements.map((e) => e.id)];
+        }),
+      );
+      expect(downloads).toEqual([
+        ["Drawing - 1. First.excalidraw.svg", ["el-1"]],
+        ["Drawing - 2. Second.excalidraw.svg", ["el-2"]],
+        ["Drawing - 3. Third_ a_b.excalidraw.svg", ["el-3"]],
+      ]);
+      expect(fileSave).not.toHaveBeenCalled();
+    });
+
+    it("asks how to save only when several pages are picked", async () => {
+      await setup();
+      const dialog = await openDialog();
+      expect(dialog.queryByRole("radio", { name: "Zip" })).toBeNull();
+
+      pickMode(dialog, "All pages");
+
+      expect(
+        (dialog.getByRole("radio", { name: "Zip" }) as HTMLInputElement)
+          .checked,
+      ).toBe(true);
     });
   });
 });

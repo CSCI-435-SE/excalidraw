@@ -600,7 +600,11 @@
     "allLabel": "All pages",
     "selected": "Selected",
     "selectedLabel": "Selected pages",
+    "saveAs": "Save as",
+    "zip": "Zip",
+    "files": "Separate files",
     "zipHint": "Saves one image per page, together in a zip file. The preview shows the first page.",
+    "filesHint": "Downloads one image per page. Your browser may ask to allow multiple downloads. The preview shows the first page.",
     "emptyPagesSkipped": "Images exported. Empty pages left out: {{count}}"
   },
   "exportDialog": {

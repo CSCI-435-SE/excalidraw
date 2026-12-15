@@ -33,7 +33,7 @@ import { exportToCanvas, exportToSvg } from "../scene/export";
 import { getLocallyVisibleElements } from "../scene/visibility";
 
 import { blobToArrayBuffer, canvasToBlob } from "./blob";
-import { fileSave } from "./filesystem";
+import { downloadFile, fileSave } from "./filesystem";
 import { serializeAsJSON } from "./json";
 
 import type { ExportType } from "../scene/types";
@@ -284,6 +284,26 @@ export type PageImage = {
   appState: AppState;
 };
 
+const renderPageImages = async (
+  type: "png" | "svg",
+  images: readonly PageImage[],
+  files: BinaryFiles,
+) => {
+  const rendered: { fileName: string; blob: Blob }[] = [];
+  // one at a time, as each canvas can take a lot of memory
+  for (const { name, elements, appState } of images) {
+    rendered.push({
+      fileName: `${name}.${getImageExtension(type, appState)}`,
+      blob: await renderToImageBlob(type, elements, appState, files, {
+        exportBackground: appState.exportBackground,
+        viewBackgroundColor: appState.viewBackgroundColor,
+        exportingFrame: null,
+      }),
+    });
+  }
+  return rendered;
+};
+
 /** Saves one image per page, together in a zip file (#164). */
 export const exportPageImagesAsZip = async (
   type: "png" | "svg",
@@ -294,16 +314,12 @@ export const exportPageImagesAsZip = async (
   const createZip = async () => {
     const { zipSync } = await import("fflate");
     const entries: Record<string, Uint8Array<ArrayBuffer>> = {};
-    // one at a time, as each canvas can take a lot of memory
-    for (const { name, elements, appState } of images) {
-      const blob = await renderToImageBlob(type, elements, appState, files, {
-        exportBackground: appState.exportBackground,
-        viewBackgroundColor: appState.viewBackgroundColor,
-        exportingFrame: null,
-      });
-      entries[`${name}.${getImageExtension(type, appState)}`] = new Uint8Array(
-        await blobToArrayBuffer(blob),
-      );
+    for (const { fileName, blob } of await renderPageImages(
+      type,
+      images,
+      files,
+    )) {
+      entries[fileName] = new Uint8Array(await blobToArrayBuffer(blob));
     }
     // PNGs are already compressed
     const zip = zipSync(entries, { level: type === "png" ? 0 : 6 });
@@ -317,4 +333,25 @@ export const exportPageImagesAsZip = async (
     extension: "zip",
     mimeTypes: [MIME_TYPES.zip],
   });
+};
+
+/**
+ * Downloads one image file per page (#164). Nothing is downloaded if any page
+ * fails to render.
+ */
+export const exportPageImagesAsFiles = async (
+  type: "png" | "svg",
+  images: readonly PageImage[],
+  files: BinaryFiles,
+  drawingName: string,
+) => {
+  for (const { fileName, blob } of await renderPageImages(
+    type,
+    images,
+    files,
+  )) {
+    downloadFile(blob, `${drawingName} - ${fileName}`);
+    // browsers drop some of the downloads if they start all at once
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
 };

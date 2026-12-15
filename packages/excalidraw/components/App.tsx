@@ -420,6 +420,7 @@ import {
 
 import {
   exportCanvas,
+  exportPageImagesAsFiles,
   exportPageImagesAsZip,
   loadFromBlob,
   prepareElementsForExport,
@@ -3826,12 +3827,13 @@ class App extends React.Component<AppProps, AppState> {
   };
 
   /**
-   * Exports several pages as one image each, in a zip file (#164). Pages with
-   * nothing visible on them are left out, and counted in `skipped`.
+   * Exports several pages as one image each (#164), in a zip file or as
+   * separate downloads. Pages with nothing visible on them are left out, and counted in `skipped`.
    */
   public onExportPageImages = async (
     type: "png" | "svg",
     pages: readonly DrawingPage[],
+    saveAs: "zip" | "files",
   ): Promise<ImageExportResult> => {
     trackEvent("export", type, "ui (pages)");
     const images = pages.flatMap((page) => {
@@ -3860,12 +3862,16 @@ class App extends React.Component<AppProps, AppState> {
       if (!images.length) {
         throw new Error(t("alerts.cannotExportEmptyCanvas"));
       }
-      await exportPageImagesAsZip(
-        type,
-        images,
-        this.files,
-        getPagesExportName(this.getName(), pages),
-      );
+      if (saveAs === "files") {
+        await exportPageImagesAsFiles(type, images, this.files, this.getName());
+      } else {
+        await exportPageImagesAsZip(
+          type,
+          images,
+          this.files,
+          getPagesExportName(this.getName(), pages),
+        );
+      }
       return { success: true, skipped: pages.length - images.length };
     } catch (error: any) {
       return this.handleImageExportError(error);
