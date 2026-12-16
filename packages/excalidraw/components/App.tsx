@@ -526,6 +526,7 @@ import { getShortcutKey } from "../shortcut";
 import { tryParseSpreadsheet } from "../charts";
 import { AnimationController } from "../renderer/animation";
 
+import { getPagesToImport, getScenePages } from "../pageImport";
 import {
   addTransferredElementsToPage,
   computePageTransfer,
@@ -3613,6 +3614,60 @@ class App extends React.Component<AppProps, AppState> {
     });
   };
 
+  /**
+   * Adds every page of another drawing's file after the existing pages, and
+   * opens the first of them (#164). Nothing changes if the file is invalid.
+   *
+   * @returns whether pages were added
+   */
+  public importPages = async (file: Blob): Promise<boolean> => {
+    if (this.state.viewModeEnabled) {
+      return false;
+    }
+    let files: BinaryFiles;
+    let importedPages: DrawingPage[];
+    try {
+      const scene = await loadFromBlob(file, this.state, null);
+      files = scene.files;
+      importedPages = getPagesToImport(
+        scene,
+        this.pages,
+        !!this.props.isCollaborating,
+      );
+    } catch (error: any) {
+      console.error(error);
+      this.setState({
+        errorMessage:
+          error instanceof ImageSceneDataError
+            ? error.code === "IMAGE_NOT_CONTAINS_SCENE_DATA"
+              ? t("alerts.imageDoesNotContainScene")
+              : t("alerts.cannotRestoreFromImage")
+            : t("alerts.couldNotLoadInvalidFile"),
+      });
+      return false;
+    }
+    // view mode may have started while the file was loading
+    if (this.unmounted || this.state.viewModeEnabled) {
+      return false;
+    }
+
+    this.addFiles(Object.values(files));
+    this.withPageManagementHistory(() => {
+      const [page] = importedPages;
+      this.saveActivePage();
+      this.pages = [...this.pages, ...importedPages];
+      this.pageTree = syncPageTree(this.pageTree, this.pages);
+      this.activePageId = page.id;
+      this.history.setActivePageId(page.id);
+      this.updateScene({
+        elements: page.elements,
+        appState: this.getPageActivationState(page),
+        captureUpdate: CaptureUpdateAction.NEVER,
+      });
+    });
+    return true;
+  };
+
   private deletePages = (pageIds: readonly string[]) => {
     this.withPageManagementHistory(() => {
       // shortcut: view mode is the only lock, revisit with real permissions
@@ -4163,40 +4218,7 @@ class App extends React.Component<AppProps, AppState> {
 
     let sceneActionResult = actionResult as Exclude<ActionResult, false>;
     if (sceneActionResult.loadedScene) {
-      const restoredPages = Array.isArray(sceneActionResult.appState?.pages)
-        ? sceneActionResult.appState.pages
-            .filter(
-              (page): page is DrawingPage =>
-                typeof page?.id === "string" && Array.isArray(page.elements),
-            )
-            .map((page) => ({
-              ...page,
-              elements: restoreElements(page.elements, null, {
-                repairBindings: true,
-                deleteInvisibleElements: true,
-              }),
-              settings: {
-                ...getPageSettings(getDefaultAppState()),
-                ...page.settings,
-              },
-            }))
-        : [];
-      const pages =
-        restoredPages.length > 0
-          ? restoredPages
-          : [
-              {
-                ...createPage(
-                  nanoid(),
-                  getNextDefaultPageName([], t("labels.page")),
-                ),
-                elements: sceneActionResult.elements || [],
-                settings: getPageSettings({
-                  ...getDefaultAppState(),
-                  ...(sceneActionResult.appState || {}),
-                }),
-              },
-            ];
+      const pages = getScenePages(sceneActionResult);
       this.pages = pages;
       // the loaded pages replace the old ones, so the order/folders (#162)
       // start over from the loaded order
