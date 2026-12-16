@@ -66,7 +66,9 @@ import {
 import type { RemoteExcalidrawElement } from "@excalidraw/excalidraw/data/reconcile";
 import type { RestoredDataState } from "@excalidraw/excalidraw/data/restore";
 import type {
+  ExcalidrawElement,
   FileId,
+  InitializedExcalidrawImageElement,
   NonDeletedExcalidrawElement,
   OrderedExcalidrawElement,
 } from "@excalidraw/element/types";
@@ -74,6 +76,7 @@ import type {
   AppState,
   ExcalidrawImperativeAPI,
   BinaryFiles,
+  BinaryFileData,
   ExcalidrawInitialDataState,
   UIAppState,
   ExcalidrawProps,
@@ -382,6 +385,14 @@ const initializeScene = async (opts: {
   return { scene: null, isExternalScene: false };
 };
 
+/** files used by the (non-deleted) images among the elements */
+const getImageFileIds = (elements: readonly ExcalidrawElement[]) =>
+  elements.flatMap((element) =>
+    isInitializedImageElement(element) && !element.isDeleted
+      ? [element.fileId]
+      : [],
+  );
+
 const ExcalidrawWrapper = () => {
   const excalidrawAPI = useExcalidrawAPI();
 
@@ -448,6 +459,92 @@ const ExcalidrawWrapper = () => {
   }, [excalidrawAPI]);
 
   // ---------------------------------------------------------------------------
+  // Images of pages that aren't open (#201)
+  // ---------------------------------------------------------------------------
+  // only the open page's images load with the drawing; the rest load when
+  // their page is opened, its thumbnail is shown, or the drawing is saved
+
+  /** a share link's image storage, while that drawing is the one open */
+  const shareLinkFilesRef = useRef<{ id: string; key: string } | null>(null);
+  /** files being fetched, so they're not requested twice */
+  const fetchingFileIdsRef = useRef(new Set<FileId>());
+
+  const loadMissingImages = useCallback(
+    async (elements: readonly ExcalidrawElement[]) => {
+      if (!excalidrawAPI) {
+        return;
+      }
+      const files = excalidrawAPI.getFiles();
+      const fetching = fetchingFileIdsRef.current;
+      const missing = elements.filter(
+        (element): element is InitializedExcalidrawImageElement =>
+          isInitializedImageElement(element) &&
+          !element.isDeleted &&
+          !files[element.fileId] &&
+          !fetching.has(element.fileId),
+      );
+      const fileIds = [...new Set(missing.map((element) => element.fileId))];
+      if (!fileIds.length) {
+        return;
+      }
+      fileIds.forEach((fileId) => fetching.add(fileId));
+
+      try {
+        let result: {
+          loadedFiles: BinaryFileData[];
+          erroredFiles: Map<FileId, true>;
+        };
+        const shareLink = shareLinkFilesRef.current;
+        if (collabAPI?.isCollaborating()) {
+          result = await collabAPI.fetchImageFilesFromFirebase({
+            elements: missing,
+            forceFetchFiles: true,
+          });
+        } else if (shareLink) {
+          // direct Firebase call (not through FileManager), so tracked here
+          FileStatusStore.updateStatuses(fileIds.map((id) => [id, "loading"]));
+          result = await loadFilesFromFirebase(
+            `${FIREBASE_STORAGE_PREFIXES.shareLinkFiles}/${shareLink.id}`,
+            shareLink.key,
+            fileIds,
+          );
+          FileStatusStore.updateStatuses([
+            ...result.loadedFiles.map(
+              (file) => [file.id, "loaded"] as [FileId, "loaded"],
+            ),
+            ...[...result.erroredFiles.keys()].map(
+              (id) => [id, "error"] as [FileId, "error"],
+            ),
+          ]);
+        } else {
+          result = await LocalData.fileStorage.getFiles(fileIds);
+        }
+
+        if (result.loadedFiles.length) {
+          excalidrawAPI.addFiles(result.loadedFiles);
+        }
+        updateStaleImageStatuses({
+          excalidrawAPI,
+          erroredFiles: result.erroredFiles,
+          elements: excalidrawAPI.getSceneElementsIncludingDeleted(),
+        });
+      } catch (error: any) {
+        console.error("Failed to load images", error);
+      } finally {
+        fileIds.forEach((fileId) => fetching.delete(fileId));
+      }
+    },
+    [collabAPI, excalidrawAPI],
+  );
+
+  const onImagesNeeded = useCallback(
+    (elements: readonly ExcalidrawElement[]) => {
+      void loadMissingImages(elements);
+    },
+    [loadMissingImages],
+  );
+
+  // ---------------------------------------------------------------------------
   // Hoisted loadImages
   // ---------------------------------------------------------------------------
   const loadImages = useCallback(
@@ -455,6 +552,16 @@ const ExcalidrawWrapper = () => {
       if (!data.scene || !excalidrawAPI) {
         return;
       }
+
+      // where images of pages opened later come from (#201); a room's come
+      // from the room
+      shareLinkFilesRef.current =
+        !collabAPI?.isCollaborating() &&
+        data.isExternalScene &&
+        data.id &&
+        data.key
+          ? { id: data.id, key: data.key }
+          : null;
 
       if (collabAPI?.isCollaborating()) {
         if (data.scene.elements) {
@@ -522,9 +629,20 @@ const ExcalidrawWrapper = () => {
               });
           }
           // on fresh load, clear unused files from IDB (from previous
-          // session)
+          // session). Images on pages that aren't open are still used (#201)
+          const pages: readonly { elements?: readonly ExcalidrawElement[] }[] =
+            Array.isArray(data.scene.appState?.pages)
+              ? data.scene.appState!.pages
+              : [];
           LocalData.fileStorage.clearObsoleteFiles({
-            currentFileIds: fileIds,
+            currentFileIds: [
+              ...new Set([
+                ...fileIds,
+                ...pages.flatMap((page) =>
+                  getImageFileIds(page.elements ?? []),
+                ),
+              ]),
+            ],
           });
         }
       }
@@ -826,7 +944,21 @@ const ExcalidrawWrapper = () => {
   // onExport — intercepts file save to wait for pending image loads
   // ---------------------------------------------------------------------------
   const onExport: Required<ExcalidrawProps>["onExport"] = useCallback(
-    async function* () {
+    async function* (type, data) {
+      // the file has every page, so images of pages never opened are loaded
+      // first (#201)
+      const pageElements = (data.appState.pages ?? []).flatMap(
+        (page) => page.elements,
+      );
+      const files = excalidrawAPI?.getFiles() ?? data.files;
+      if (getImageFileIds(pageElements).some((fileId) => !files[fileId])) {
+        yield {
+          type: "progress",
+          message: "Loading images...",
+        };
+        await loadMissingImages(pageElements);
+      }
+
       let snapshot = FileStatusStore.getSnapshot();
       const { pending, total } = FileStatusStore.getPendingCount(
         snapshot.value,
@@ -864,7 +996,7 @@ const ExcalidrawWrapper = () => {
         }
       }
     },
-    [],
+    [excalidrawAPI, loadMissingImages],
   );
 
   // const onExport = () => {
@@ -940,6 +1072,7 @@ const ExcalidrawWrapper = () => {
       <Excalidraw
         onChange={onChange}
         onExport={onExport}
+        onImagesNeeded={onImagesNeeded}
         initialData={initialStatePromiseRef.current.promise}
         isCollaborating={isCollaborating}
         onPointerUpdate={collabAPI?.onPointerUpdate}

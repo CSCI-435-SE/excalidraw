@@ -16,7 +16,10 @@ import { showSelectedShapeActions } from "@excalidraw/element";
 
 import { ShapeCache } from "@excalidraw/element";
 
-import type { NonDeletedExcalidrawElement } from "@excalidraw/element/types";
+import type {
+  ExcalidrawElement,
+  NonDeletedExcalidrawElement,
+} from "@excalidraw/element/types";
 
 import { actionToggleStats } from "../actions";
 import { trackEvent } from "../analytics";
@@ -111,6 +114,8 @@ interface LayerUIProps {
   pages: readonly DrawingPage[];
   activePageId: string;
   onPageSelect: (pageId: string) => void;
+  /** image elements on a page whose files aren't loaded (#201) */
+  onPageImagesNeeded: (elements: readonly ExcalidrawElement[]) => void;
   onPageCreate: () => void;
   onPagesImport: () => void;
   onPageInfoOpen: (pageId: string) => void;
@@ -197,6 +202,7 @@ const LayerUI = ({
   pages,
   activePageId,
   onPageSelect,
+  onPageImagesNeeded,
   onPageCreate,
   onPagesImport,
   onPageInfoOpen,
@@ -539,6 +545,7 @@ const LayerUI = ({
               appState={appState}
               files={files}
               onSelectPage={onPageSelect}
+              onImagesNeeded={onPageImagesNeeded}
               onCreatePage={onPageCreate}
               onImportPages={
                 UIOptions.canvasActions.loadScene ? onPagesImport : undefined

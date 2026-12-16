@@ -17,6 +17,7 @@ import type {
   PointerType,
   ExcalidrawLinearElement,
   NonDeletedExcalidrawElement,
+  InitializedExcalidrawImageElement,
   NonDeleted,
   TextAlign,
   ExcalidrawElement,
@@ -886,6 +887,16 @@ export interface ExcalidrawProps {
     pointerDownState: PointerDownState,
   ) => void;
   onScrollChange?: (scrollX: number, scrollY: number, zoom: Zoom) => void;
+  /**
+   * Called with image elements whose files aren't loaded yet, when the editor
+   * needs them: a page is opened, or a page thumbnail scrolls into view
+   * (#201). Images on pages that aren't open are not loaded up front, so the
+   * host should load these files and add them with `addFiles()`. May be called
+   * again for files that are still loading; the host should ignore those.
+   */
+  onImagesNeeded?: (
+    elements: readonly InitializedExcalidrawImageElement[],
+  ) => void;
   onUserFollow?: (payload: OnUserFollowedPayload) => void;
   children?: React.ReactNode;
   validateEmbeddable?:

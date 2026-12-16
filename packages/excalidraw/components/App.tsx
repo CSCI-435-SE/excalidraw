@@ -2495,6 +2495,7 @@ class App extends React.Component<AppProps, AppState> {
                             pages={this.getPagesForUI()}
                             activePageId={this.activePageId}
                             onPageSelect={this.selectPage}
+                            onPageImagesNeeded={this.requestMissingImages}
                             onPageCreate={this.createPage}
                             onPagesImport={this.openFileToImportPages}
                             onPageInfoOpen={this.openPageInfo}
@@ -3220,6 +3221,28 @@ class App extends React.Component<AppProps, AppState> {
       appState: this.getPageActivationState(page),
       captureUpdate: CaptureUpdateAction.NEVER,
     });
+    // images on pages that weren't open aren't loaded up front (#201)
+    this.requestMissingImages(page.elements);
+  };
+
+  /**
+   * Asks the host for the files of image elements that aren't loaded yet
+   * (#201): only the open page's images are loaded up front, the rest load
+   * when their page is opened or its thumbnail is shown.
+   */
+  public requestMissingImages = (elements: readonly ExcalidrawElement[]) => {
+    if (!this.props.onImagesNeeded) {
+      return;
+    }
+    const missing = elements.filter(
+      (element): element is InitializedExcalidrawImageElement =>
+        isInitializedImageElement(element) &&
+        !element.isDeleted &&
+        !this.files[element.fileId],
+    );
+    if (missing.length) {
+      this.props.onImagesNeeded(missing);
+    }
   };
 
   public getPageForInfo = (pageId: string): DrawingPage | null =>
