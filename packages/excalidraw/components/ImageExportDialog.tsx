@@ -114,9 +114,6 @@ const ImageExportModal = ({
           },
     [isOpenPage, openPageAppState, page],
   );
-  // single-page drawings export under the drawing's own name
-  const exportedPage = pagesSnapshot.length > 1 ? page : undefined;
-
   const hasSelection =
     !isMultiPageExport &&
     isSomeElementSelected(elementsSnapshot, appStateSnapshot);
@@ -165,7 +162,7 @@ const ImageExportModal = ({
         )
       : await onExportImage(type, exportedElements, {
           exportingFrame,
-          page: exportedPage,
+          page,
         });
     if (!res.canceled) {
       setToast({
@@ -440,7 +437,7 @@ const ImageExportModal = ({
                   exportedElements,
                   {
                     exportingFrame,
-                    page: exportedPage,
+                    page,
                   },
                 );
                 onCopy();

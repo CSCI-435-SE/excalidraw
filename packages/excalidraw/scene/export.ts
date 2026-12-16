@@ -324,6 +324,9 @@ export const exportToSvg = async (
       | "collaboratorDirectory"
       | "collaborators"
       | "hiddenCollaboratorIds"
+      // embedded with the scene
+      | "pages"
+      | "activePageId"
     >
   >,
   files: BinaryFiles | null,

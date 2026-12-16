@@ -2,6 +2,7 @@ import { nanoid } from "nanoid";
 
 import {
   duplicateElements,
+  isImageElement,
   isNonDeletedElement,
   PAGE_ID_KEY,
 } from "@excalidraw/element";
@@ -101,10 +102,12 @@ export const getPagesToImport = (
     const { duplicatedElements } = duplicateElements({
       type: "everything",
       elements: page.elements.filter(isNonDeletedElement),
-      // in a room, elements carry the id of the page they're on (#167)
       overrides: isCollaborating
         ? ({ duplicateElement }) => ({
+            // in a room, elements carry the id of the page they're on (#167)
             customData: { ...duplicateElement.customData, [PAGE_ID_KEY]: id },
+            // not uploaded to this room yet, so others can't load it yet
+            ...(isImageElement(duplicateElement) && { status: "pending" }),
           })
         : undefined,
     });

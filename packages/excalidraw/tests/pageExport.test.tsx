@@ -14,6 +14,7 @@ import { CaptureUpdateAction } from "@excalidraw/element";
 import { actionSaveFileToDisk } from "../actions/actionExport";
 import { loadFromBlob } from "../data/blob";
 import { downloadFile, fileSave } from "../data/filesystem";
+import { resaveAsImageWithScene } from "../data/resave";
 import { Excalidraw } from "../index";
 import { createPage } from "../pages";
 
@@ -630,5 +631,119 @@ describe("page picker in the image dialog (#164)", () => {
           .checked,
       ).toBe(true);
     });
+  });
+});
+
+describe("page names in images with an embedded scene (#164)", () => {
+  beforeEach(async () => {
+    unmountComponent();
+    localStorage.clear();
+    vi.mocked(fileSave).mockClear();
+    vi.mocked(fileSave).mockResolvedValue({ name: "Saved.svg" } as any);
+  });
+
+  /** loads pages with a plain shape each, the first one open */
+  const setupPages = async (...names: string[]) => {
+    await render(<Excalidraw name="Drawing" />);
+    act(() => {
+      h.app.syncActionResult({
+        elements: [],
+        appState: {
+          ...h.state,
+          pages: names.map((name, i) => ({
+            ...makePage(`p${i}`, name, "#abcdef", [
+              API.createElement({ type: "rectangle", id: `el-${i}` }),
+              API.createElement({ type: "ellipse", id: `other-${i}` }),
+            ]),
+            description: `About ${name}`,
+          })),
+          activePageId: "p0",
+        },
+        loadedScene: true,
+        captureUpdate: CaptureUpdateAction.NEVER,
+      });
+    });
+    API.setAppState({ exportEmbedScene: true });
+  };
+
+  const openDialog = async () => {
+    API.setAppState({ openDialog: { name: "imageExport" } });
+    await waitFor(() =>
+      expect(document.querySelector(".ImageExportModal")).not.toBeNull(),
+    );
+  };
+
+  // SVG only: jsdom's canvas doesn't write real PNG files
+  const exportImage = async () => {
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Export to SVG" }),
+    );
+    await waitFor(() => expect(fileSave).toHaveBeenCalledTimes(1));
+    return await vi.mocked(fileSave).mock.calls[0][0];
+  };
+
+  it("keeps the page's name and description through export and import", async () => {
+    await setupPages("Roadmap", "Notes");
+    await openDialog();
+    const image = await exportImage();
+
+    await act(async () => {
+      await h.app.importPages(image);
+    });
+
+    const pages = h.app.getPages();
+    expect(pages.map((page) => page.name)).toEqual([
+      "Roadmap",
+      "Notes",
+      "Roadmap (1)",
+    ]);
+    expect(pages[2].description).toBe("About Roadmap");
+    expect(pages[2].settings.viewBackgroundColor).toBe("#abcdef");
+    expect(pages[2].elements).toHaveLength(2);
+  });
+
+  it("keeps the name of a single-page drawing", async () => {
+    await setupPages("Roadmap");
+    await openDialog();
+
+    const { appState } = await loadFromBlob(await exportImage(), null, null);
+
+    expect(appState.pages?.map((page) => page.name)).toEqual(["Roadmap"]);
+  });
+
+  it("embeds only the selection when exporting only the selection", async () => {
+    await setupPages("Roadmap", "Notes");
+    API.setAppState({ selectedElementIds: { "el-0": true } });
+    await openDialog();
+
+    const { appState } = await loadFromBlob(await exportImage(), null, null);
+
+    expect(
+      appState.pages?.map((page) => page.elements.map((el) => el.id)),
+    ).toEqual([["el-0"]]);
+  });
+
+  it("embeds every page when saving a drawing back to its SVG", async () => {
+    await setupPages("Roadmap", "Notes");
+
+    await resaveAsImageWithScene(
+      {
+        elements: h.elements,
+        appState: { ...h.state, pages: h.app.getPages(), activePageId: "p0" },
+        files: {},
+      },
+      { name: "Drawing.excalidraw.svg" } as FileSystemFileHandle,
+      "Drawing",
+    );
+
+    const { appState } = await loadFromBlob(
+      await vi.mocked(fileSave).mock.calls[0][0],
+      null,
+      null,
+    );
+    expect(appState.pages?.map((page) => page.name)).toEqual([
+      "Roadmap",
+      "Notes",
+    ]);
   });
 });

@@ -150,6 +150,8 @@ const renderToSvg = (
       collaborators: appState.collaborators,
       // co-owned elements follow their highest visible owner (#84)
       hiddenCollaboratorIds: appState.hiddenCollaboratorIds,
+      pages: appState.pages,
+      activePageId: appState.activePageId,
     },
     files,
     { exportingFrame },

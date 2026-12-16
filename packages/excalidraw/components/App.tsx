@@ -3849,13 +3849,14 @@ class App extends React.Component<AppProps, AppState> {
     elements: ExportedElements,
     opts: {
       exportingFrame: NonDeleted<ExcalidrawFrameLikeElement> | null;
-      /** the page `elements` are from, if it's one of several (#164) */
-      page?: DrawingPage;
+      /** the page `elements` are from (#164) */
+      page: DrawingPage;
     },
   ): Promise<ImageExportResult> => {
     trackEvent("export", type, "ui");
     const { page } = opts;
-    const appState = page ? { ...this.state, ...page.settings } : this.state;
+    const isOnlyPage = this.pages.length === 1;
+    const appState = this.getPageExportAppState(page, elements);
     try {
       const fileHandle = await exportCanvas(
         type,
@@ -3864,18 +3865,18 @@ class App extends React.Component<AppProps, AppState> {
         this.files,
         {
           exportBackground: appState.exportBackground,
-          name: page
-            ? getPagesExportName(this.getName(), [page])
-            : this.getName(),
+          name: isOnlyPage
+            ? this.getName()
+            : getPagesExportName(this.getName(), [page]),
           viewBackgroundColor: appState.viewBackgroundColor,
           exportingFrame: opts.exportingFrame,
         },
       );
 
       if (
-        // an image of one page doesn't become the whole drawing's file, so
-        // the next save can't replace it with another page
-        !page &&
+        // an image of one of the pages doesn't become the whole drawing's
+        // file, so the next save can't replace it with another page
+        isOnlyPage &&
         this.state.exportEmbedScene &&
         fileHandle &&
         isImageFileHandle(fileHandle)
@@ -3888,6 +3889,20 @@ class App extends React.Component<AppProps, AppState> {
       return this.handleImageExportError(error);
     }
   };
+
+  /**
+   * appState for exporting an image of the page (#164). With "Embed scene",
+   * the image holds the page as `.excalidraw` files do, with its name.
+   */
+  private getPageExportAppState = (
+    page: DrawingPage,
+    exportedElements: ExportedElements,
+  ): AppState => ({
+    ...this.state,
+    ...page.settings,
+    pages: [{ ...page, elements: exportedElements }],
+    activePageId: page.id,
+  });
 
   private handleImageExportError = (error: any): ImageExportResult => {
     if (error?.name === "AbortError") {
@@ -3902,7 +3917,8 @@ class App extends React.Component<AppProps, AppState> {
 
   /**
    * Exports several pages as one image each (#164), in a zip file or as
-   * separate downloads. Pages with nothing visible on them are left out, and counted in `skipped`.
+   * separate downloads. Pages with nothing visible on them are left out, and
+   * counted in `skipped`.
    */
   public onExportPageImages = async (
     type: "png" | "svg",
@@ -3911,14 +3927,9 @@ class App extends React.Component<AppProps, AppState> {
   ): Promise<ImageExportResult> => {
     trackEvent("export", type, "ui (pages)");
     const images = pages.flatMap((page) => {
-      const appState = {
-        ...this.state,
-        ...page.settings,
-        openPageId: this.getOpenPageId(page.id),
-      };
       const { exportedElements } = prepareElementsForExport(
         page.elements,
-        appState,
+        { ...this.state, openPageId: this.getOpenPageId(page.id) },
         false,
       );
       // numbered as in the page picker, which also keeps the names unique
@@ -3927,7 +3938,7 @@ class App extends React.Component<AppProps, AppState> {
         ? {
             name: `${number}. ${getPageFileName(page)}`,
             elements: exportedElements,
-            appState,
+            appState: this.getPageExportAppState(page, exportedElements),
           }
         : [];
     });

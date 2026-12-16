@@ -340,6 +340,20 @@ describe("importing pages from another drawing (#164)", () => {
     });
   });
 
+  it("marks images as not uploaded yet in a room", async () => {
+    await setup({ isCollaborating: true });
+    const image = {
+      ...API.createElement({ type: "image", id: "a", fileId: "new" as any }),
+      status: "saved",
+    } as ExcalidrawElement;
+
+    await importFile(
+      drawingFile([makePage("x1", "Images", [image])], makeFile("new", "NEW")),
+    );
+
+    expect((h.elements[0] as any).status).toBe("pending");
+  });
+
   it.each([
     ["not JSON", () => new File(["nope"], "a.excalidraw")],
     ["some other JSON", () => jsonFile({ hello: "world" })],
