@@ -117,6 +117,14 @@
         align-content: flex-start;
       }
 
+      &__hint {
+        // wrap instead of widening the column
+        width: 0;
+        min-width: 100%;
+        margin: 0;
+        font-size: 0.875rem;
+      }
+
       &__setting {
         display: flex;
         flex-direction: row;

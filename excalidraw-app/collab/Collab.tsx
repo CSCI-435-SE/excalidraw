@@ -1700,6 +1700,14 @@ class Collab extends PureComponent<CollabProps, CollabState> {
     // marked remote and can't be mistaken for one of ours
     if (this.portal.socketInitialized) {
       this.stampLocallyCreatedElements(elements);
+      // pages that aren't open can get new elements too, e.g. when importing
+      // several pages (#164)
+      const openPageId = this.excalidrawAPI.getActivePageId();
+      for (const page of this.excalidrawAPI.getPages()) {
+        if (page.id !== openPageId) {
+          this.stampLocallyCreatedElements(page.elements, page.id);
+        }
+      }
     }
     // page changes first (#167), so a new page reaches peers before the
     // elements drawn on it

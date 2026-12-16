@@ -1,5 +1,5 @@
 import { exportToCanvas } from "@excalidraw/utils/export";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   DEFAULT_EXPORT_PADDING,
@@ -27,9 +27,11 @@ import { useCopyStatus } from "../hooks/useCopiedIndicator";
 import { t } from "../i18n";
 import { isSomeElementSelected } from "../scene";
 
+import { useApp } from "./App";
 import { copyIcon, downloadIcon, helpIcon } from "./icons";
 import { CustomFontsLicenseNotice } from "./CustomFontsLicenseNotice";
 import { Dialog } from "./Dialog";
+import { getPageIdsToExport, PageExportSelect } from "./PageExportSelect";
 import { RadioGroup } from "./RadioGroup";
 import { Switch } from "./Switch";
 import { Tooltip } from "./Tooltip";
@@ -37,6 +39,8 @@ import { FilledButton } from "./FilledButton";
 
 import "./ImageExportDialog.scss";
 
+import type { PageExportSelection } from "./PageExportSelect";
+import type { DrawingPage } from "../pages";
 import type { ActionManager } from "../actions/manager";
 
 import type { AppClassProperties, BinaryFiles, UIAppState } from "../types";
@@ -54,6 +58,8 @@ export const ErrorCanvasPreview = () => {
 };
 
 type ImageExportModalProps = {
+  pagesSnapshot: readonly DrawingPage[];
+  activePageId: string;
   appStateSnapshot: Readonly<UIAppState>;
   elementsSnapshot: readonly NonDeletedExcalidrawElement[];
   files: BinaryFiles;
@@ -65,8 +71,10 @@ type ImageExportModalProps = {
 };
 
 const ImageExportModal = ({
-  appStateSnapshot,
-  elementsSnapshot,
+  pagesSnapshot,
+  activePageId,
+  appStateSnapshot: openPageAppState,
+  elementsSnapshot: openPageElements,
   files,
   actionManager,
   onExportImage,
@@ -74,10 +82,41 @@ const ImageExportModal = ({
   exportWithDarkMode,
   setToast,
 }: ImageExportModalProps) => {
-  const hasSelection = isSomeElementSelected(
-    elementsSnapshot,
-    appStateSnapshot,
+  const app = useApp();
+  const [pageSelection, setPageSelection] = useState<PageExportSelection>({
+    mode: "current",
+    pageIds: [activePageId],
+  });
+  const pageIds = getPageIdsToExport(
+    pageSelection,
+    pagesSnapshot,
+    activePageId,
   );
+  const isMultiPageExport = pageIds.length > 1;
+  const [savePagesAs, setSavePagesAs] = useState<"zip" | "files">("zip");
+  // the page shown in the preview: the first one when exporting several
+  const page =
+    pagesSnapshot.find((page) => page.id === pageIds[0]) ??
+    pagesSnapshot.find((page) => page.id === activePageId)!;
+  const isOpenPage = page.id === activePageId;
+
+  const elementsSnapshot = isOpenPage
+    ? openPageElements
+    : (page.elements as readonly NonDeletedExcalidrawElement[]);
+  const appStateSnapshot = useMemo(
+    () =>
+      isOpenPage
+        ? openPageAppState
+        : {
+            ...openPageAppState,
+            ...page.settings,
+            openPageId: openPageAppState.openPageId && page.id,
+          },
+    [isOpenPage, openPageAppState, page],
+  );
+  const hasSelection =
+    !isMultiPageExport &&
+    isSomeElementSelected(elementsSnapshot, appStateSnapshot);
 
   const [projectName, setProjectName] = useState(name);
   const [exportSelectionOnly, setExportSelectionOnly] = useState(hasSelection);
@@ -111,8 +150,30 @@ const ImageExportModal = ({
   const { exportedElements, exportingFrame } = prepareElementsForExport(
     elementsSnapshot,
     appStateSnapshot,
-    exportSelectionOnly,
+    exportSelectionOnly && hasSelection,
   );
+
+  const exportToFile = async (type: "png" | "svg") => {
+    const res = isMultiPageExport
+      ? await app.onExportPageImages(
+          type,
+          pagesSnapshot.filter((page) => pageIds.includes(page.id)),
+          savePagesAs,
+        )
+      : await onExportImage(type, exportedElements, {
+          exportingFrame,
+          page,
+        });
+    if (!res.canceled) {
+      setToast({
+        message: res.skipped
+          ? t("exportPages.emptyPagesSkipped", { count: res.skipped })
+          : nativeFileSystemSupported
+          ? "Image exported successfully!"
+          : "Image download started!",
+      });
+    }
+  };
 
   useEffect(() => {
     const previewNode = previewRef.current;
@@ -220,7 +281,48 @@ const ImageExportModal = ({
       </div>
       <div className="ImageExportModal__settings">
         <h3>{t("imageExportDialog.header")}</h3>
-        <CustomFontsLicenseNotice elements={exportedElements} />
+        <CustomFontsLicenseNotice
+          elements={
+            isMultiPageExport
+              ? pagesSnapshot.flatMap((page) =>
+                  pageIds.includes(page.id) ? page.elements : [],
+                )
+              : exportedElements
+          }
+        />
+        <PageExportSelect
+          pages={pagesSnapshot}
+          selection={pageSelection}
+          onChange={setPageSelection}
+        />
+        {isMultiPageExport && (
+          <>
+            <ExportSetting label={t("exportPages.saveAs")} name="savePagesAs">
+              <RadioGroup
+                name="savePagesAs"
+                value={savePagesAs}
+                onChange={setSavePagesAs}
+                choices={[
+                  {
+                    value: "zip",
+                    label: t("exportPages.zip"),
+                    ariaLabel: t("exportPages.zip"),
+                  },
+                  {
+                    value: "files",
+                    label: t("exportPages.files"),
+                    ariaLabel: t("exportPages.files"),
+                  },
+                ]}
+              />
+            </ExportSetting>
+            <p className="ImageExportModal__settings__hint">
+              {savePagesAs === "zip"
+                ? t("exportPages.zipHint")
+                : t("exportPages.filesHint")}
+            </p>
+          </>
+        )}
         {hasSelection && (
           <ExportSetting
             label={t("imageExportDialog.label.onlySelected")}
@@ -308,22 +410,8 @@ const ImageExportModal = ({
           <FilledButton
             className="ImageExportModal__settings__buttons__button"
             label={t("imageExportDialog.title.exportToPng")}
-            onClick={async () => {
-              const res = await onExportImage(
-                EXPORT_IMAGE_TYPES.png,
-                exportedElements,
-                {
-                  exportingFrame,
-                },
-              );
-              if (res && !res.canceled) {
-                setToast({
-                  message: nativeFileSystemSupported
-                    ? "Image exported successfully!"
-                    : "Image download started!",
-                });
-              }
-            }}
+            disabled={!pageIds.length}
+            onClick={() => exportToFile(EXPORT_IMAGE_TYPES.png)}
             icon={downloadIcon}
           >
             {t("imageExportDialog.button.exportToPng")}
@@ -331,22 +419,8 @@ const ImageExportModal = ({
           <FilledButton
             className="ImageExportModal__settings__buttons__button"
             label={t("imageExportDialog.title.exportToSvg")}
-            onClick={async () => {
-              const res = await onExportImage(
-                EXPORT_IMAGE_TYPES.svg,
-                exportedElements,
-                {
-                  exportingFrame,
-                },
-              );
-              if (res && !res.canceled) {
-                setToast({
-                  message: nativeFileSystemSupported
-                    ? "Image exported successfully!"
-                    : "Image download started!",
-                });
-              }
-            }}
+            disabled={!pageIds.length}
+            onClick={() => exportToFile(EXPORT_IMAGE_TYPES.svg)}
             icon={downloadIcon}
           >
             {t("imageExportDialog.button.exportToSvg")}
@@ -356,12 +430,14 @@ const ImageExportModal = ({
               className="ImageExportModal__settings__buttons__button"
               label={t("imageExportDialog.title.copyPngToClipboard")}
               status={copyStatus}
+              disabled={pageIds.length !== 1}
               onClick={async () => {
                 await onExportImage(
                   EXPORT_IMAGE_TYPES.clipboard,
                   exportedElements,
                   {
                     exportingFrame,
+                    page,
                   },
                 );
                 onCopy();
@@ -429,26 +505,32 @@ export const ImageExportDialog = ({
   name: string;
   setToast: (toast: { message: string } | null) => void;
 }) => {
+  const app = useApp();
   // we need to take a snapshot so that the exported state can't be modified
   // while the dialog is open
-  const [{ appStateSnapshot, elementsSnapshot }] = useState(() => {
-    return {
-      appStateSnapshot: {
-        ...cloneJSON(appState),
-        // Maps/Sets don't survive JSON cloning. The preview needs them to
-        // draw in this client's layer order (#82); without them it throws,
-        // and the preview retries endlessly, freezing the editor.
-        collaborators: appState.collaborators,
-        collaboratorDirectory: appState.collaboratorDirectory,
-        hiddenCollaboratorIds: appState.hiddenCollaboratorIds,
-      },
-      elementsSnapshot: cloneJSON(elements),
-    };
-  });
+  const [{ appStateSnapshot, elementsSnapshot, pagesSnapshot, activePageId }] =
+    useState(() => {
+      return {
+        pagesSnapshot: app.getPages(),
+        activePageId: app.getActivePageId(),
+        appStateSnapshot: {
+          ...cloneJSON(appState),
+          // Maps/Sets don't survive JSON cloning. The preview needs them to
+          // draw in this client's layer order (#82); without them it throws,
+          // and the preview retries endlessly, freezing the editor.
+          collaborators: appState.collaborators,
+          collaboratorDirectory: appState.collaboratorDirectory,
+          hiddenCollaboratorIds: appState.hiddenCollaboratorIds,
+        },
+        elementsSnapshot: cloneJSON(elements),
+      };
+    });
 
   return (
     <Dialog onCloseRequest={onCloseRequest} size="wide" title={false}>
       <ImageExportModal
+        pagesSnapshot={pagesSnapshot}
+        activePageId={activePageId}
         elementsSnapshot={elementsSnapshot}
         appStateSnapshot={appStateSnapshot}
         files={files}

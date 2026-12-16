@@ -371,6 +371,7 @@
   "buttons": {
     "clearReset": "Reset the canvas",
     "addPage": "Add page",
+    "importPages": "Import pages",
     "createFolder": "Create folder",
     "deleteFolder": "Delete folder {{name}}",
     "selectPageRange": "Select",
@@ -448,6 +449,7 @@
     "localStorageQuotaExceeded": "Browser storage quota exceeded. Changes will not be saved."
   },
   "errors": {
+    "invalidPageExport": "Couldn't export: select at least one page that still exists.",
     "invalidPageRange": "Enter page numbers from 1 to {{count}}, like 2-4, 7",
     "invalidPagePosition": "Invalid position. Enter a whole number of 0 or more.",
     "unsupportedFileType": "Unsupported file type.",
@@ -590,6 +592,21 @@
   "progressDialog": {
     "title": "Saving",
     "defaultMessage": "Preparing to save..."
+  },
+  "exportPages": {
+    "legend": "Pages to export",
+    "current": "Current",
+    "currentLabel": "Current page",
+    "all": "All",
+    "allLabel": "All pages",
+    "selected": "Selected",
+    "selectedLabel": "Selected pages",
+    "saveAs": "Save as",
+    "zip": "Zip",
+    "files": "Separate files",
+    "zipHint": "Saves one image per page, together in a zip file. The preview shows the first page.",
+    "filesHint": "Downloads one image per page. Your browser may ask to allow multiple downloads. The preview shows the first page.",
+    "emptyPagesSkipped": "Images exported. Empty pages left out: {{count}}"
   },
   "exportDialog": {
     "disk_title": "Save to disk",
@@ -739,6 +756,7 @@
     "copyToClipboardAsPng": "Copied {{exportSelection}} to clipboard as PNG\n({{exportColorScheme}})",
     "copyToClipboardAsPngTransparent": "Copied {{exportSelection}} to clipboard as PNG\n(transparent background)",
     "copyToClipboardAsSvg": "Copied {{exportSelection}} to clipboard as SVG\n({{exportColorScheme}})",
+    "pagesImported": "Pages imported: {{count}}",
     "fileSaved": "File saved.",
     "fileSavedToFilename": "Saved to {filename}",
     "canvas": "canvas",

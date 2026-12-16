@@ -396,6 +396,8 @@ import {
   getDuplicatePageName,
   getNextDefaultPageName,
   getPageFolder,
+  getPageFileName,
+  getPagesExportName,
   getPagePosition,
   getPageSettings,
   insertPageAfter,
@@ -416,7 +418,13 @@ import {
   type ParsedDataTransferFile,
 } from "../clipboard";
 
-import { exportCanvas, loadFromBlob } from "../data";
+import {
+  exportCanvas,
+  exportPageImagesAsFiles,
+  exportPageImagesAsZip,
+  loadFromBlob,
+  prepareElementsForExport,
+} from "../data";
 import Library, { distributeLibraryItemsOnSquareGrid } from "../data/library";
 import { restoreAppState, restoreElements } from "../data/restore";
 import { getCenter, getDistance } from "../gesture";
@@ -518,6 +526,7 @@ import { getShortcutKey } from "../shortcut";
 import { tryParseSpreadsheet } from "../charts";
 import { AnimationController } from "../renderer/animation";
 
+import { getPagesToImport, getScenePages } from "../pageImport";
 import {
   addTransferredElementsToPage,
   computePageTransfer,
@@ -732,6 +741,13 @@ const MAX_EMBEDDABLE_VIEWPORT_SCALE = 4;
 /** how long after the last pan/zoom we animate the rubberband back into the
  * scroll constraints box */
 const SCROLL_CONSTRAINTS_SNAP_BACK_DELAY = 200;
+
+type ImageExportResult = {
+  success?: boolean;
+  canceled?: boolean;
+  /** how many empty pages were left out (#164) */
+  skipped?: number;
+};
 
 const getPageActivationAppState = (settings: DrawingPage["settings"]) => ({
   ...settings,
@@ -2480,6 +2496,7 @@ class App extends React.Component<AppProps, AppState> {
                             activePageId={this.activePageId}
                             onPageSelect={this.selectPage}
                             onPageCreate={this.createPage}
+                            onPagesImport={this.openFileToImportPages}
                             onPageInfoOpen={this.openPageInfo}
                             canUndoPageManagement={
                               this.pageManagementUndoStack.length > 0
@@ -3598,6 +3615,78 @@ class App extends React.Component<AppProps, AppState> {
     });
   };
 
+  /**
+   * Adds every page of another drawing's file after the existing pages, and
+   * opens the first of them (#164). Nothing changes if the file is invalid.
+   *
+   * @returns whether pages were added
+   */
+  public importPages = async (file: Blob): Promise<boolean> => {
+    if (this.state.viewModeEnabled) {
+      return false;
+    }
+    let files: BinaryFiles;
+    let importedPages: DrawingPage[];
+    try {
+      const scene = await loadFromBlob(file, this.state, null);
+      files = scene.files;
+      importedPages = getPagesToImport(
+        scene,
+        this.pages,
+        !!this.props.isCollaborating,
+      );
+    } catch (error: any) {
+      console.error(error);
+      this.setState({
+        errorMessage:
+          error instanceof ImageSceneDataError
+            ? error.code === "IMAGE_NOT_CONTAINS_SCENE_DATA"
+              ? t("alerts.imageDoesNotContainScene")
+              : t("alerts.cannotRestoreFromImage")
+            : t("alerts.couldNotLoadInvalidFile"),
+      });
+      return false;
+    }
+    // view mode may have started while the file was loading
+    if (this.unmounted || this.state.viewModeEnabled) {
+      return false;
+    }
+
+    this.addFiles(Object.values(files));
+    this.withPageManagementHistory(() => {
+      const [page] = importedPages;
+      this.saveActivePage();
+      this.pages = [...this.pages, ...importedPages];
+      this.pageTree = syncPageTree(this.pageTree, this.pages);
+      this.activePageId = page.id;
+      this.history.setActivePageId(page.id);
+      this.updateScene({
+        elements: page.elements,
+        appState: this.getPageActivationState(page),
+        captureUpdate: CaptureUpdateAction.NEVER,
+      });
+    });
+    this.setToast({
+      message: t("toast.pagesImported", { count: importedPages.length }),
+    });
+    return true;
+  };
+
+  private openFileToImportPages = async () => {
+    let file: File;
+    try {
+      // any file type, as when opening a drawing (see `loadFromJSON`)
+      file = await fileOpen({ description: "Excalidraw files" });
+    } catch (error: any) {
+      if (error?.name !== "AbortError") {
+        console.error(error);
+        this.setState({ errorMessage: error.message });
+      }
+      return;
+    }
+    await this.importPages(file);
+  };
+
   private deletePages = (pageIds: readonly string[]) => {
     this.withPageManagementHistory(() => {
       // shortcut: view mode is the only lock, revisit with real permissions
@@ -3758,24 +3847,36 @@ class App extends React.Component<AppProps, AppState> {
   public onExportImage = async (
     type: keyof typeof EXPORT_IMAGE_TYPES,
     elements: ExportedElements,
-    opts: { exportingFrame: NonDeleted<ExcalidrawFrameLikeElement> | null },
-  ) => {
+    opts: {
+      exportingFrame: NonDeleted<ExcalidrawFrameLikeElement> | null;
+      /** the page `elements` are from (#164) */
+      page: DrawingPage;
+    },
+  ): Promise<ImageExportResult> => {
     trackEvent("export", type, "ui");
+    const { page } = opts;
+    const isOnlyPage = this.pages.length === 1;
+    const appState = this.getPageExportAppState(page, elements);
     try {
       const fileHandle = await exportCanvas(
         type,
         elements,
-        this.state,
+        appState,
         this.files,
         {
-          exportBackground: this.state.exportBackground,
-          name: this.getName(),
-          viewBackgroundColor: this.state.viewBackgroundColor,
+          exportBackground: appState.exportBackground,
+          name: isOnlyPage
+            ? this.getName()
+            : getPagesExportName(this.getName(), [page]),
+          viewBackgroundColor: appState.viewBackgroundColor,
           exportingFrame: opts.exportingFrame,
         },
       );
 
       if (
+        // an image of one of the pages doesn't become the whole drawing's
+        // file, so the next save can't replace it with another page
+        isOnlyPage &&
         this.state.exportEmbedScene &&
         fileHandle &&
         isImageFileHandle(fileHandle)
@@ -3785,14 +3886,80 @@ class App extends React.Component<AppProps, AppState> {
 
       return { success: true };
     } catch (error: any) {
-      if (error?.name === "AbortError") {
-        return { canceled: true };
-      }
+      return this.handleImageExportError(error);
+    }
+  };
 
-      // Handle non-abort actual errors
-      console.error(error);
-      this.setState({ errorMessage: error.message });
-      return { success: false };
+  /**
+   * appState for exporting an image of the page (#164). With "Embed scene",
+   * the image holds the page as `.excalidraw` files do, with its name.
+   */
+  private getPageExportAppState = (
+    page: DrawingPage,
+    exportedElements: ExportedElements,
+  ): AppState => ({
+    ...this.state,
+    ...page.settings,
+    pages: [{ ...page, elements: exportedElements }],
+    activePageId: page.id,
+  });
+
+  private handleImageExportError = (error: any): ImageExportResult => {
+    if (error?.name === "AbortError") {
+      return { canceled: true };
+    }
+
+    // Handle non-abort actual errors
+    console.error(error);
+    this.setState({ errorMessage: error.message });
+    return { success: false };
+  };
+
+  /**
+   * Exports several pages as one image each (#164), in a zip file or as
+   * separate downloads. Pages with nothing visible on them are left out, and
+   * counted in `skipped`.
+   */
+  public onExportPageImages = async (
+    type: "png" | "svg",
+    pages: readonly DrawingPage[],
+    saveAs: "zip" | "files",
+  ): Promise<ImageExportResult> => {
+    trackEvent("export", type, "ui (pages)");
+    const images = pages.flatMap((page) => {
+      const { exportedElements } = prepareElementsForExport(
+        page.elements,
+        { ...this.state, openPageId: this.getOpenPageId(page.id) },
+        false,
+      );
+      // numbered as in the page picker, which also keeps the names unique
+      const number = this.getPageIds().indexOf(page.id) + 1;
+      return exportedElements.length
+        ? {
+            name: `${number}. ${getPageFileName(page)}`,
+            elements: exportedElements,
+            appState: this.getPageExportAppState(page, exportedElements),
+          }
+        : [];
+    });
+
+    try {
+      if (!images.length) {
+        throw new Error(t("alerts.cannotExportEmptyCanvas"));
+      }
+      if (saveAs === "files") {
+        await exportPageImagesAsFiles(type, images, this.files, this.getName());
+      } else {
+        await exportPageImagesAsZip(
+          type,
+          images,
+          this.files,
+          getPagesExportName(this.getName(), pages),
+        );
+      }
+      return { success: true, skipped: pages.length - images.length };
+    } catch (error: any) {
+      return this.handleImageExportError(error);
     }
   };
 
@@ -4081,40 +4248,7 @@ class App extends React.Component<AppProps, AppState> {
 
     let sceneActionResult = actionResult as Exclude<ActionResult, false>;
     if (sceneActionResult.loadedScene) {
-      const restoredPages = Array.isArray(sceneActionResult.appState?.pages)
-        ? sceneActionResult.appState.pages
-            .filter(
-              (page): page is DrawingPage =>
-                typeof page?.id === "string" && Array.isArray(page.elements),
-            )
-            .map((page) => ({
-              ...page,
-              elements: restoreElements(page.elements, null, {
-                repairBindings: true,
-                deleteInvisibleElements: true,
-              }),
-              settings: {
-                ...getPageSettings(getDefaultAppState()),
-                ...page.settings,
-              },
-            }))
-        : [];
-      const pages =
-        restoredPages.length > 0
-          ? restoredPages
-          : [
-              {
-                ...createPage(
-                  nanoid(),
-                  getNextDefaultPageName([], t("labels.page")),
-                ),
-                elements: sceneActionResult.elements || [],
-                settings: getPageSettings({
-                  ...getDefaultAppState(),
-                  ...(sceneActionResult.appState || {}),
-                }),
-              },
-            ];
+      const pages = getScenePages(sceneActionResult);
       this.pages = pages;
       // the loaded pages replace the old ones, so the order/folders (#162)
       // start over from the loaded order

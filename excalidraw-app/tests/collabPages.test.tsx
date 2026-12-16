@@ -985,6 +985,69 @@ describe("multi-page collaboration (room)", () => {
         );
       });
 
+      it("imported pages, with all their elements as ours (#164)", async () => {
+        await startRoomWithTwoPages();
+        const page = h.app.getPages()[0];
+        const makePage = (name: string) => ({
+          ...page,
+          id: name,
+          name,
+          elements: [
+            {
+              ...createRect(`in-${name}`),
+              // as in a file saved from another room
+              customData: {
+                [PAGE_ID_KEY]: name,
+                [CREATOR_ID_KEY]: "someone-else",
+              },
+            },
+          ],
+        });
+        const file = new Blob(
+          [
+            JSON.stringify({
+              type: "excalidraw",
+              elements: [],
+              appState: { pages: [makePage("Intro"), makePage("Outro")] },
+            }),
+          ],
+          { type: "application/json" },
+        );
+
+        await act(async () => {
+          await h.app.importPages(file);
+        });
+        sync();
+
+        const importedPageIds = getPageIds().slice(2);
+        expect(importedPageIds).toHaveLength(2);
+        await waitFor(() =>
+          expect(getLastSentPageInfos().map((info) => info.name)).toEqual([
+            ...h.app.getPages().map((p) => p.name),
+          ]),
+        );
+        const clientId = window.collab.getClientId();
+        await waitFor(() => {
+          const sent = new Map<string, ExcalidrawElement>();
+          for (const message of getSentMessages()) {
+            if (message.type === WS_SUBTYPES.UPDATE) {
+              for (const element of message.payload.elements) {
+                sent.set(element.id, element);
+              }
+            }
+          }
+          expect(
+            [...sent.values()].map((element) => [
+              element.customData?.[PAGE_ID_KEY],
+              element.customData?.[CREATOR_ID_KEY],
+            ]),
+          ).toEqual([
+            [importedPageIds[0], clientId],
+            [importedPageIds[1], clientId],
+          ]);
+        });
+      });
+
       it("a rename and a description", async () => {
         const { secondPageId } = await startRoomWithTwoPages();
         changePageInfo(secondPageId, {

@@ -72,4 +72,18 @@ export const fileSave = (
   );
 };
 
+/**
+ * Downloads the file without a save dialog, which browsers only open once per
+ * click. Use it to save several files at once (#164).
+ */
+export const downloadFile = (blob: Blob, fileName: string) => {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  link.click();
+  // the browser may still be reading it
+  setTimeout(() => URL.revokeObjectURL(url), 30 * 1000);
+};
+
 export { nativeFileSystemSupported };

@@ -323,6 +323,43 @@ export const parsePageRange = (
     .map((page) => page.id);
 };
 
+/**
+ * The pages to export (#164), in page order. Throws if nothing is selected or
+ * if a selected page doesn't exist (e.g. a collaborator just deleted it), so
+ * an invalid selection never exports something else than what was picked.
+ */
+export const getPagesToExport = (
+  pages: readonly DrawingPage[],
+  pageIds: readonly string[],
+): DrawingPage[] => {
+  const selected = new Set(pageIds);
+  const pagesToExport = pages.filter((page) => selected.has(page.id));
+  if (!selected.size || pagesToExport.length !== selected.size) {
+    throw new Error(t("errors.invalidPageExport"));
+  }
+  return pagesToExport;
+};
+
+/** The page's name without characters that aren't allowed in file names. */
+export const getPageFileName = (page: DrawingPage) =>
+  getPageLabel(page).replace(/[\\/:*?"<>|]/g, "_");
+
+/**
+ * File name (without extension) for exporting only some of the pages (#164).
+ * Differs from the drawing's own name, so saving it doesn't suggest
+ * overwriting the whole drawing's file.
+ */
+export const getPagesExportName = (
+  drawingName: string,
+  pagesToExport: readonly DrawingPage[],
+): string => {
+  const suffix =
+    pagesToExport.length === 1
+      ? getPageFileName(pagesToExport[0])
+      : t("labels.pages");
+  return `${drawingName} - ${suffix}`;
+};
+
 // ---------------------------------------------------------------------------
 // Page order and folders (#162)
 // ---------------------------------------------------------------------------
