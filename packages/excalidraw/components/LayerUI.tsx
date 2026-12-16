@@ -112,6 +112,7 @@ interface LayerUIProps {
   activePageId: string;
   onPageSelect: (pageId: string) => void;
   onPageCreate: () => void;
+  onPagesImport: () => void;
   onPageInfoOpen: (pageId: string) => void;
   canUndoPageManagement: boolean;
   canRedoPageManagement: boolean;
@@ -197,6 +198,7 @@ const LayerUI = ({
   activePageId,
   onPageSelect,
   onPageCreate,
+  onPagesImport,
   onPageInfoOpen,
   canUndoPageManagement,
   canRedoPageManagement,
@@ -538,6 +540,9 @@ const LayerUI = ({
               files={files}
               onSelectPage={onPageSelect}
               onCreatePage={onPageCreate}
+              onImportPages={
+                UIOptions.canvasActions.loadScene ? onPagesImport : undefined
+              }
               onOpenPageInfo={onPageInfoOpen}
               canUndoPageManagement={canUndoPageManagement}
               canRedoPageManagement={canRedoPageManagement}

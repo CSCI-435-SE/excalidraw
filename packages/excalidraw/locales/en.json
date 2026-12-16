@@ -371,6 +371,7 @@
   "buttons": {
     "clearReset": "Reset the canvas",
     "addPage": "Add page",
+    "importPages": "Import pages",
     "createFolder": "Create folder",
     "deleteFolder": "Delete folder {{name}}",
     "selectPageRange": "Select",
@@ -755,6 +756,7 @@
     "copyToClipboardAsPng": "Copied {{exportSelection}} to clipboard as PNG\n({{exportColorScheme}})",
     "copyToClipboardAsPngTransparent": "Copied {{exportSelection}} to clipboard as PNG\n(transparent background)",
     "copyToClipboardAsSvg": "Copied {{exportSelection}} to clipboard as SVG\n({{exportColorScheme}})",
+    "pagesImported": "Pages imported: {{count}}",
     "fileSaved": "File saved.",
     "fileSavedToFilename": "Saved to {filename}",
     "canvas": "canvas",

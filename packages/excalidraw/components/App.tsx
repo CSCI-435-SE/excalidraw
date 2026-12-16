@@ -2496,6 +2496,7 @@ class App extends React.Component<AppProps, AppState> {
                             activePageId={this.activePageId}
                             onPageSelect={this.selectPage}
                             onPageCreate={this.createPage}
+                            onPagesImport={this.openFileToImportPages}
                             onPageInfoOpen={this.openPageInfo}
                             canUndoPageManagement={
                               this.pageManagementUndoStack.length > 0
@@ -3665,7 +3666,25 @@ class App extends React.Component<AppProps, AppState> {
         captureUpdate: CaptureUpdateAction.NEVER,
       });
     });
+    this.setToast({
+      message: t("toast.pagesImported", { count: importedPages.length }),
+    });
     return true;
+  };
+
+  private openFileToImportPages = async () => {
+    let file: File;
+    try {
+      // any file type, as when opening a drawing (see `loadFromJSON`)
+      file = await fileOpen({ description: "Excalidraw files" });
+    } catch (error: any) {
+      if (error?.name !== "AbortError") {
+        console.error(error);
+        this.setState({ errorMessage: error.message });
+      }
+      return;
+    }
+    await this.importPages(file);
   };
 
   private deletePages = (pageIds: readonly string[]) => {

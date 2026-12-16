@@ -1,10 +1,12 @@
 import React from "react";
-import { act } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { vi } from "vitest";
 
 import { CaptureUpdateAction, PAGE_ID_KEY } from "@excalidraw/element";
 
 import type { ExcalidrawElement } from "@excalidraw/element/types";
 
+import { fileOpen } from "../data/filesystem";
 import { serializeAsJSON } from "../data/json";
 import { Excalidraw } from "../index";
 import { createPage } from "../pages";
@@ -14,6 +16,11 @@ import { render, unmountComponent } from "./test-utils";
 
 import type { BinaryFiles } from "../types";
 import type { DrawingPage } from "../pages";
+
+vi.mock("../data/filesystem", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../data/filesystem")>()),
+  fileOpen: vi.fn(),
+}));
 
 const { h } = window;
 
@@ -391,5 +398,77 @@ describe("importing pages from another drawing (#164)", () => {
 
     expect(result).toBe(false);
     expect(names()).toEqual(["Page 1", "Notes"]);
+  });
+});
+
+describe("the Import pages button (#164)", () => {
+  beforeEach(() => {
+    unmountComponent();
+    localStorage.clear();
+    vi.mocked(fileOpen).mockReset();
+  });
+
+  const getButton = () =>
+    screen.queryByRole("button", {
+      name: "Import pages",
+    }) as HTMLButtonElement | null;
+  const openSidebar = () =>
+    fireEvent.click(screen.getByRole("button", { name: "Pages" }));
+
+  it("imports the chosen file, shows its pages, and can be undone", async () => {
+    await setup();
+    openSidebar();
+    vi.mocked(fileOpen).mockResolvedValue(
+      drawingFile([makePage("x1", "Intro"), makePage("x2", "Outro")]) as any,
+    );
+
+    fireEvent.click(getButton()!);
+
+    await waitFor(() =>
+      expect(names()).toEqual(["Page 1", "Notes", "Intro", "Outro"]),
+    );
+    expect(screen.queryAllByText("Intro").length).toBeGreaterThan(0);
+    expect(h.state.toast?.message).toBe("Pages imported: 2");
+
+    const undoButtons = screen.getAllByRole("button", { name: "Undo" });
+    const pageUndo = undoButtons.find((button) =>
+      button.closest(".page-navigation"),
+    );
+    fireEvent.click(pageUndo!);
+    expect(names()).toEqual(["Page 1", "Notes"]);
+  });
+
+  it("does nothing if the file picker is cancelled", async () => {
+    await setup();
+    openSidebar();
+    vi.mocked(fileOpen).mockRejectedValue(
+      Object.assign(new Error("cancelled"), { name: "AbortError" }),
+    );
+
+    await act(async () => {
+      fireEvent.click(getButton()!);
+    });
+
+    expect(fileOpen).toHaveBeenCalledTimes(1);
+    expect(names()).toEqual(["Page 1", "Notes"]);
+    expect(h.state.errorMessage).toBeNull();
+  });
+
+  it("is disabled in view mode", async () => {
+    await setup();
+    openSidebar();
+    expect(getButton()!.disabled).toBe(false);
+
+    API.setAppState({ viewModeEnabled: true });
+
+    expect(getButton()!.disabled).toBe(true);
+  });
+
+  it("is hidden if the host app disables loading files", async () => {
+    await setup({ UIOptions: { canvasActions: { loadScene: false } } });
+    openSidebar();
+
+    expect(screen.queryByRole("button", { name: "Add page" })).not.toBeNull();
+    expect(getButton()).toBeNull();
   });
 });

@@ -293,6 +293,7 @@ export const Pages = ({
   files,
   onSelectPage,
   onCreatePage,
+  onImportPages,
   onOpenPageInfo,
   canUndoPageManagement,
   canRedoPageManagement,
@@ -321,6 +322,8 @@ export const Pages = ({
   files: BinaryFiles;
   onSelectPage: (pageId: string) => void;
   onCreatePage: () => void;
+  /** adds pages from a file (#164); no button if the host disables loading */
+  onImportPages?: () => void;
   onOpenPageInfo: (pageId: string) => void;
   canUndoPageManagement: boolean;
   canRedoPageManagement: boolean;
@@ -748,15 +751,27 @@ export const Pages = ({
               </p>
             )
           )}
-          <button
-            type="button"
-            className="page-navigation__add"
-            onClick={onCreatePage}
-            disabled={appState.viewModeEnabled}
-          >
-            <span aria-hidden="true">+</span>
-            {t("buttons.addPage")}
-          </button>
+          <div className="page-navigation__actions-row">
+            <button
+              type="button"
+              className="page-navigation__add"
+              onClick={onCreatePage}
+              disabled={appState.viewModeEnabled}
+            >
+              <span aria-hidden="true">+</span>
+              {t("buttons.addPage")}
+            </button>
+            {onImportPages && (
+              <button
+                type="button"
+                className="page-navigation__add"
+                onClick={onImportPages}
+                disabled={appState.viewModeEnabled}
+              >
+                {t("buttons.importPages")}
+              </button>
+            )}
+          </div>
           <button
             type="button"
             className="page-navigation__add"
