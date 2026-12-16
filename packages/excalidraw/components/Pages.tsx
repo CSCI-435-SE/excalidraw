@@ -5,8 +5,19 @@ import clsx from "clsx";
 import { KEYS } from "@excalidraw/common";
 import { isNonDeletedElement } from "@excalidraw/element";
 
+import type { ExcalidrawElement } from "@excalidraw/element/types";
+
 import { exportToCanvas } from "../scene/export";
 import { getLocallyVisibleElements } from "../scene/visibility";
+import {
+  getCachedPagePreview,
+  getLastPagePreview,
+  getPagePreviewKey,
+  prunePagePreviewCache,
+  queuePagePreviewRender,
+  setCachedPagePreview,
+  useIsOnScreen,
+} from "../pagePreviews";
 
 import { getDefaultAppState } from "../appState";
 import { t } from "../i18n";
@@ -107,14 +118,32 @@ const PagePreview = React.memo(
     page,
     files,
     appState,
+    onImagesNeeded,
   }: {
     page: DrawingPage;
     files: BinaryFiles;
     appState: UIAppState;
+    onImagesNeeded?: (elements: readonly ExcalidrawElement[]) => void;
   }) => {
-    const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+    // the last thumbnail drawn for this page (#201), shown until it's redrawn
+    const [previewUrl, setPreviewUrl] = useState<string | null>(() =>
+      getLastPagePreview(page.id),
+    );
+    const [placeholder, setPlaceholder] = useState<HTMLElement | null>(null);
+    // thumbnails are only drawn while on screen in the panel (#201)
+    const isOnScreen = useIsOnScreen(placeholder);
+    const previewKey = getPagePreviewKey({ page, files, appState });
 
     useEffect(() => {
+      const cached = getCachedPagePreview(page.id, previewKey);
+      if (cached !== undefined) {
+        setPreviewUrl(cached);
+        return;
+      }
+      if (!isOnScreen) {
+        return;
+      }
+
       let active = true;
       // what this client sees of the page: hidden collaborators' elements
       // aren't drawn in previews either (#167, #80)
@@ -130,84 +159,93 @@ const PagePreview = React.memo(
       );
 
       if (!elements.length) {
+        setCachedPagePreview(page.id, previewKey, null);
         setPreviewUrl(null);
         return;
       }
 
-      const timeout = window.setTimeout(() => {
-        const defaultAppState = getDefaultAppState();
-        const previewAppState = {
-          ...defaultAppState,
-          ...appState,
-          ...page.settings,
-          ...visibility,
-          width: appState.width,
-          height: appState.height,
-          offsetTop: 0,
-          offsetLeft: 0,
-          scrollX: 0,
-          scrollY: 0,
-          zoom: defaultAppState.zoom,
-        };
+      // images on pages that were never opened aren't loaded yet (#201)
+      onImagesNeeded?.(elements);
 
-        void exportToCanvas(
-          elements,
-          previewAppState,
-          files,
-          {
-            exportBackground: true,
-            exportPadding: 8,
-            viewBackgroundColor: page.settings.viewBackgroundColor,
-          },
-          (width, height) => {
-            const scale = Math.min(
-              PAGE_PREVIEW_WIDTH / Math.max(width, 1),
-              PAGE_PREVIEW_HEIGHT / Math.max(height, 1),
-              1,
-            );
-            const canvas = document.createElement("canvas");
-            canvas.width = Math.max(1, Math.ceil(width * scale));
-            canvas.height = Math.max(1, Math.ceil(height * scale));
-            return { canvas, scale };
-          },
-        )
-          .then((canvas) => {
-            if (active) {
-              setPreviewUrl(canvas.toDataURL());
-            }
-          })
-          .catch((error: unknown) => {
-            console.error("Failed to render page preview", error);
-          });
+      const timeout = window.setTimeout(() => {
+        void queuePagePreviewRender(async () => {
+          if (!active) {
+            return;
+          }
+          const defaultAppState = getDefaultAppState();
+          const previewAppState = {
+            ...defaultAppState,
+            ...appState,
+            ...page.settings,
+            ...visibility,
+            width: appState.width,
+            height: appState.height,
+            offsetTop: 0,
+            offsetLeft: 0,
+            scrollX: 0,
+            scrollY: 0,
+            zoom: defaultAppState.zoom,
+          };
+
+          const canvas = await exportToCanvas(
+            elements,
+            previewAppState,
+            files,
+            {
+              exportBackground: true,
+              exportPadding: 8,
+              viewBackgroundColor: page.settings.viewBackgroundColor,
+            },
+            (width, height) => {
+              const scale = Math.min(
+                PAGE_PREVIEW_WIDTH / Math.max(width, 1),
+                PAGE_PREVIEW_HEIGHT / Math.max(height, 1),
+                1,
+              );
+              const canvas = document.createElement("canvas");
+              canvas.width = Math.max(1, Math.ceil(width * scale));
+              canvas.height = Math.max(1, Math.ceil(height * scale));
+              return { canvas, scale };
+            },
+          );
+          const url = canvas.toDataURL();
+          setCachedPagePreview(page.id, previewKey, url);
+          if (active) {
+            setPreviewUrl(url);
+          }
+        });
       }, 250);
 
       return () => {
         active = false;
         window.clearTimeout(timeout);
       };
-    }, [appState, files, page]);
+      // the key covers everything the thumbnail shows (#201): page, files and
+      // appState changes that don't change it don't redraw it
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [page.id, previewKey, isOnScreen]);
 
     return previewUrl ? (
-      <img className="page-navigation__preview" src={previewUrl} alt="" />
+      <img
+        ref={setPlaceholder}
+        className="page-navigation__preview"
+        src={previewUrl}
+        alt=""
+      />
     ) : (
       <span
+        ref={setPlaceholder}
         className="page-navigation__preview page-navigation__preview--empty"
         aria-hidden="true"
       />
     );
   },
+  // only what the thumbnail shows (#201): e.g. an image loading on another
+  // page, or panning the canvas, doesn't redraw it
   (prevProps, nextProps) =>
-    prevProps.page === nextProps.page &&
-    prevProps.files === nextProps.files &&
-    prevProps.appState.exportWithDarkMode ===
-      nextProps.appState.exportWithDarkMode &&
-    prevProps.appState.theme === nextProps.appState.theme &&
-    // hiding or showing a collaborator redraws previews (#167)
-    prevProps.appState.hiddenCollaboratorIds ===
-      nextProps.appState.hiddenCollaboratorIds &&
-    prevProps.appState.collaboratorDirectory ===
-      nextProps.appState.collaboratorDirectory &&
-    prevProps.appState.openPageId === nextProps.appState.openPageId,
+    prevProps.page.id === nextProps.page.id &&
+    prevProps.onImagesNeeded === nextProps.onImagesNeeded &&
+    getPagePreviewKey(prevProps) === getPagePreviewKey(nextProps),
 );
 
 type DropTarget = { ref: PageNavRef; placement: PageDropPlacement };
@@ -292,6 +330,7 @@ export const Pages = ({
   appState,
   files,
   onSelectPage,
+  onImagesNeeded,
   onCreatePage,
   onOpenPageInfo,
   canUndoPageManagement,
@@ -320,6 +359,8 @@ export const Pages = ({
   appState: UIAppState;
   files: BinaryFiles;
   onSelectPage: (pageId: string) => void;
+  /** a thumbnail needs images that aren't loaded yet (#201) */
+  onImagesNeeded?: (elements: readonly ExcalidrawElement[]) => void;
   onCreatePage: () => void;
   onOpenPageInfo: (pageId: string) => void;
   canUndoPageManagement: boolean;
@@ -387,6 +428,11 @@ export const Pages = ({
   const folderCount = pageTree.filter((node) => node.type === "folder").length;
   const currentFolderName =
     folderName ?? t("labels.defaultFolderName", { number: folderCount + 1 });
+
+  // thumbnails of deleted pages aren't kept (#201)
+  useEffect(() => {
+    prunePagePreviewCache(pages.map((page) => page.id));
+  }, [pages]);
 
   // never carry a pending confirmation into or out of clearing mode
   useEffect(() => {
@@ -498,7 +544,12 @@ export const Pages = ({
     const content = (
       <>
         {page.showThumbnail ? (
-          <PagePreview page={page} files={files} appState={appState} />
+          <PagePreview
+            page={page}
+            files={files}
+            appState={appState}
+            onImagesNeeded={onImagesNeeded}
+          />
         ) : null}
         <span className="page-navigation__item-title">
           {(isClearing || isFolderSelected) && (

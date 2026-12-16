@@ -67,6 +67,7 @@ export const ExcalidrawAPIProvider = ({
 const ExcalidrawBase = (props: ExcalidrawProps) => {
   const {
     onExport,
+    onImagesNeeded,
     onChange,
     onThemeChange,
     onIncrement,
@@ -187,6 +188,7 @@ const ExcalidrawBase = (props: ExcalidrawProps) => {
       <InitializeApp langCode={langCode} theme={theme}>
         <App
           onExport={onExport}
+          onImagesNeeded={onImagesNeeded}
           onChange={onChange}
           onThemeChange={onThemeChange}
           onIncrement={onIncrement}
